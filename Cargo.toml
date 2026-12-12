@@ -4,6 +4,8 @@ version = "0.8.0"
 edition = "2021"
 description = "Shared proxy and routing engine for the rusty-conduit CLI family (pure-Rust TLS/crypto)"
 license = "BSD-3-Clause"
+homepage = "https://rustyconduit.lazyway.io/"
+repository = "https://github.com/RustyConduit/rusty-conduit-engine"
 
 [lib]
 name = "rusty_conduit_engine"

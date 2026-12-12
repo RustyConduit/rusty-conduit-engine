@@ -2,6 +2,8 @@
 
 The shared proxy and routing engine behind the rusty-conduit CLI family.
 
+Website: [rustyconduit.lazyway.io](https://rustyconduit.lazyway.io/), with guides and use cases for the whole family.
+
 > [!IMPORTANT]
 > **For development, testing, labs, and homelabs.** These tools are well tested and built
 > with care, but nothing here is promised to be production-ready, and the proxies have **no
