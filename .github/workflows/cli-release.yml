@@ -18,7 +18,8 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   BINARY: ${{ inputs.binary }}
   # Linux binaries must run on glibc 2.35 (Debian 12, Ubuntu 22.04) and newer, so they are built
-  # on ubuntu-22.04 runners and the build fails if one needs a newer GLIBC_ symbol version.
+  # in an ubuntu:22.04 container (GitHub is retiring its Ubuntu 22.04 runners) and the build fails
+  # if one needs a newer GLIBC_ symbol version. cli-ci.yml repeats this build on every change.
   GLIBC_FLOOR: "2.35"
 
 permissions:
@@ -43,16 +44,20 @@ jobs:
     name: Build (${{ matrix.pkg }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    # Empty on macOS and Windows, which means no container.
+    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - pkg: linux-amd64
-            os: ubuntu-22.04
+            os: ubuntu-26.04
+            container: ubuntu:22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
           - pkg: linux-arm64
-            os: ubuntu-22.04-arm
+            os: ubuntu-26.04-arm
+            container: ubuntu:22.04
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
           - pkg: macos-amd64
@@ -73,13 +78,19 @@ jobs:
             archive: zip
 
     steps:
+      - name: Install build tools in the container
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev zstd
+
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.pkg }}-${{ matrix.os }}
+          key: release-${{ matrix.pkg }}-${{ matrix.container || matrix.os }}
 
       # `--version` reports the tag (without its leading `v`, pre-release suffix included)
       # through the compile-time CONDUIT_RELEASE_VERSION. Bash runs on every matrix runner
