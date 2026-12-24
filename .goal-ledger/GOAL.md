@@ -6,7 +6,7 @@
 - Done when: the Full verification command exits 0, no workflow names an ubuntu-22.04 runner or an action major that targets Node.js 20, and pull request CI is green without Node.js 20 warnings.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: none
+- Last completed phase: phase-0001
 
 ## Execution
 - Execution mode: delegated
@@ -24,16 +24,16 @@
 - Work upstream at start: none
 
 ## Phases
-- [ongoing] phase-0001 — Move dependencies to current stable versions
+- [done] phase-0001 — Move dependencies to current stable versions
 - [todo] phase-0002 — Move GitHub Actions to current majors
 - [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0001 executing
-- Next role: executor
-- Next action: finish phase-0001
-- Last verified evidence: all three cargo test runs, cargo fmt and the crypto check pass; the three clippy runs fail
+- Current position: phase-0001 done
+- Next role: planner
+- Next action: review phase-0001 and continue
+- Last verified evidence: the phase-0001 Verify block exits 0
 - Blockers: none
 
 ## Review
@@ -48,3 +48,4 @@
 - user decision 2026-12-24: keep the glibc 2.35 floor. GitHub began deprecating the Ubuntu 22.04 runners on 2026-09-17 and stops supporting them on 2027-04-17
 - phase-0001 escalated: rustls 0.23.48+ deprecates the ring default provider, and one of its two uses is out of scope
 - planner answered the phase-0001 escalation: keep the ring provider with a narrow allow(deprecated); accept the verifier change; record both in the divergence ledger in phase-0004
+- phase-0001 done: dependencies current, ring deprecation allowed at its two uses, Verify exits 0

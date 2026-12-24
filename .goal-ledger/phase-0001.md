@@ -1,6 +1,6 @@
 # phase-0001 — Move dependencies to current stable versions
 
-- Status: ongoing
+- Status: done
 - Owner: executor
 - Depends on: none
 - Goal: Every direct dependency allows its newest stable release and Cargo.lock is fully refreshed.
@@ -25,7 +25,7 @@ the verifier's trailing-dot trimming is accepted, because `example.com.` and `ex
 1. [done] In Cargo.toml set `base64 = "0.23"` and `rustls-platform-verifier = "0.7"`, then run `cargo update` — done when: `cargo update --dry-run` proposes no change
 2. [done] Fix compile errors these two majors cause, only in the source files listed in Scope, without changing behaviour — done when: `cargo check --all-targets --all-features --locked` exits 0
 3. [done] Read the rustls-platform-verifier 0.7.0 and 0.7.1 and base64 0.23.0 release notes or changelogs (in `~/.cargo/registry/src/` or on GitHub) and write each behaviour change that touches an API this crate calls into `## Evidence` — done when: Evidence has one line per relevant change, or a line saying there is none
-4. [todo] Put `#[allow(deprecated)]` on the smallest item possible around the two `rustls::crypto::ring::default_provider()` calls (`crypto_provider` in src/mitm/mod.rs, and the `let provider` statement in `client_config` in src/upstream/http.rs), each with a one-line comment: ring is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange — done when: the Verify block exits 0 and no other `allow(deprecated)` exists in src/
+4. [done] Put `#[allow(deprecated)]` on the smallest item possible around the two `rustls::crypto::ring::default_provider()` calls (`crypto_provider` in src/mitm/mod.rs, and the `let provider` statement in `client_config` in src/upstream/http.rs), each with a one-line comment: ring is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange — done when: the Verify block exits 0 and no other `allow(deprecated)` exists in src/
 
 ## Verify
 ```sh
@@ -44,6 +44,7 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo
 - sub-task 3: read the release notes and diffed the verifier source, 0.6.2 against 0.7.1
 - Verify: all three clippy commands fail on one rustls deprecation; the fix needs src/mitm/mod.rs, which is out of scope, so no fix-up was tried; escalated
 - planner: answered the escalation, added src/mitm/mod.rs to Scope and sub-task 4, returned the phase to todo
+- sub-task 4: put a narrow allow(deprecated) with a comment on both ring default_provider() uses
 
 ## Evidence
 - (append-only: command → observed result)
@@ -60,3 +61,5 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo
 - the same three clippy commands plus `-A deprecated` (diagnosis only) → each exit 0, so this lint is the only failure
 - `cargo test --locked` → exit 0, 243 passed; `--no-default-features` → exit 0, 228 passed; `--all-features` → exit 0, 288 passed, 1 ignored
 - `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK
+- `grep -rn 'allow(deprecated)' src` → only src/mitm/mod.rs:29 and src/upstream/http.rs:41
+- the full Verify block, run as one chain after sub-task 4 → exit 0; tests 243, 228 and 288 passed (1 ignored), PURE_RUST_CRYPTO_OK

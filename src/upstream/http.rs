@@ -37,6 +37,8 @@ pub struct TlsOptions {
 
 /// Build the rustls client configuration for an `https` proxy.
 pub fn client_config(opts: &TlsOptions) -> Result<ClientConfig, rustls::Error> {
+    // `ring` is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?;
