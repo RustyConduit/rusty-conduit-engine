@@ -1,6 +1,6 @@
 # phase-0001 — Move dependencies to current stable versions
 
-- Status: ongoing
+- Status: needs-human — reason: Verify fails: the three clippy commands (-D warnings) reject rustls::crypto::ring::default_provider(), deprecated since rustls 0.23.48 ("no support for post-quantum algorithms"; lock moved 0.23.46 -> 0.23.49), at src/upstream/http.rs:40 (in scope) and src/mitm/mod.rs:29 (NOT in Scope: In). Question: how should the engine handle it: (a) add src/mitm/mod.rs to scope and put a narrow allow(deprecated) attribute on both ring calls, (b) hold rustls at 0.23.47 in Cargo.lock, or (c) build the CryptoProvider by hand or change provider?
 - Owner: executor
 - Depends on: none
 - Goal: Every direct dependency allows its newest stable release and Cargo.lock is fully refreshed.
@@ -18,9 +18,9 @@ This library verifies upstream TLS certificates, so certificate checking must be
 - Out: .github/, docs/, DOX.md, README.md, tests/, examples/, the `version` field in Cargo.toml
 
 ## Sub-tasks
-1. [todo] In Cargo.toml set `base64 = "0.23"` and `rustls-platform-verifier = "0.7"`, then run `cargo update` — done when: `cargo update --dry-run` proposes no change
-2. [todo] Fix compile errors these two majors cause, only in the source files listed in Scope, without changing behaviour — done when: `cargo check --all-targets --all-features --locked` exits 0
-3. [todo] Read the rustls-platform-verifier 0.7.0 and 0.7.1 and base64 0.23.0 release notes or changelogs (in `~/.cargo/registry/src/` or on GitHub) and write each behaviour change that touches an API this crate calls into `## Evidence` — done when: Evidence has one line per relevant change, or a line saying there is none
+1. [done] In Cargo.toml set `base64 = "0.23"` and `rustls-platform-verifier = "0.7"`, then run `cargo update` — done when: `cargo update --dry-run` proposes no change
+2. [done] Fix compile errors these two majors cause, only in the source files listed in Scope, without changing behaviour — done when: `cargo check --all-targets --all-features --locked` exits 0
+3. [done] Read the rustls-platform-verifier 0.7.0 and 0.7.1 and base64 0.23.0 release notes or changelogs (in `~/.cargo/registry/src/` or on GitHub) and write each behaviour change that touches an API this crate calls into `## Evidence` — done when: Evidence has one line per relevant change, or a line saying there is none
 
 ## Verify
 ```sh
@@ -34,6 +34,23 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo
 
 ## Log
 - (append-only, one line per event)
+- sub-task 1: set base64 0.23 and rustls-platform-verifier 0.7, ran cargo update
+- sub-task 2: no compile errors, so no source file was changed
+- sub-task 3: read the release notes and diffed the verifier source, 0.6.2 against 0.7.1
+- Verify: all three clippy commands fail on one rustls deprecation; the fix needs src/mitm/mod.rs, which is out of scope, so no fix-up was tried; escalated
 
 ## Evidence
 - (append-only: command → observed result)
+- `cargo update --dry-run --verbose` → "Locking 0 packages"; base64 0.23.1, rustls-platform-verifier 0.7.1, rustls 0.23.49
+- `cargo check --all-targets --all-features --locked` → exit 0, 2 deprecation warnings (src/mitm/mod.rs:29, src/upstream/http.rs:40)
+- change, rustls-platform-verifier 0.7.1 (PR 241): `Verifier` now strips one trailing `.` from the server name before the platform check on Windows and Apple, so on Windows `example.com.` matches a certificate for `example.com` where it could fail before. The notes call it a compatibility fix, not looser verification; planner to confirm
+- change, rustls-platform-verifier 0.7.0 (PR 213): Windows 7 crash fix; no API change for `Verifier::new` or `with_platform_verifier`
+- not relevant, rustls-platform-verifier 0.7.0 (PR 215): retry with extra roots on an untrusted root applies only to `new_with_extra_roots`, which this crate does not call; jni 0.22, CRL fetching and Gradle changes are Android only
+- change, base64 0.23.0: no behaviour change noted for `general_purpose::STANDARD` encode/decode; `InvalidLastSymbol` error text changed but this crate discards decode errors; the new SIMD engines are separate types behind the default-on `simd-unsafe` feature
+- change, rustls 0.23.48: ring `default_provider()` deprecated; ring now prefers P-384 over X25519 and P-256 for key exchange
+- change, rustls 0.23.49: a TLS 1.3 server picks the most secure group the client supports (affects MITM listeners); clients send key shares for the preferred group of each kind
+- `cargo fmt --check` → exit 0
+- the three clippy commands from Verify → each exit 101, "use of deprecated function `rustls::crypto::ring::default_provider`" at src/mitm/mod.rs:29 and src/upstream/http.rs:40
+- the same three clippy commands plus `-A deprecated` (diagnosis only) → each exit 0, so this lint is the only failure
+- `cargo test --locked` → exit 0, 243 passed; `--no-default-features` → exit 0, 228 passed; `--all-features` → exit 0, 288 passed, 1 ignored
+- `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK
