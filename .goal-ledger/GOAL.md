@@ -26,13 +26,13 @@
 ## Phases
 - [done] phase-0001 — Move dependencies to current stable versions
 - [done] phase-0002 — Move GitHub Actions to current majors
-- [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
+- [ongoing] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0002 done
+- Current position: phase-0003 in progress (planner)
 - Next role: planner
-- Next action: review phase-0002 and continue
+- Next action: finish phase-0003
 - Last verified evidence: the phase-0002 Verify block exits 0
 - Blockers: none
 
@@ -51,3 +51,4 @@
 - phase-0001 done: dependencies current, ring deprecation allowed at its two uses, Verify exits 0
 - planner verified phase-0001: diff read, clippy ×3 clean, all-features tests 288 passed; delegated phase-0002
 - phase-0002 done: eight actions moved to Node.js 24 majors, no breaking change affects these workflows, Verify exits 0
+- planner verified phase-0002: only 22 uses: lines changed, actionlint clean; started phase-0003

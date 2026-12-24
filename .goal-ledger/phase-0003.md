@@ -1,6 +1,6 @@
 # phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0002
 - Goal: Keep the glibc 2.35 floor without the retiring ubuntu-22.04 runners, and prove it in the CLIs' normal CI.
@@ -17,7 +17,7 @@ cli-release.yml only runs on a tag, so cli-ci.yml gets the same build and floor 
 - Out: src/, tests/, Cargo.toml, .github/workflows/ci.yml, .github/workflows/release.yml
 
 ## Sub-tasks
-1. [todo] Run the two Linux build entries of cli-release.yml in an ubuntu:22.04 container on ubuntu-26.04 and ubuntu-26.04-arm, installing the build tools the container lacks — done when: actionlint passes and no `os:` value names ubuntu-22.04
+1. [ongoing] Run the two Linux build entries of cli-release.yml in an ubuntu:22.04 container on ubuntu-26.04 and ubuntu-26.04-arm, installing the build tools the container lacks — done when: actionlint passes and no `os:` value names ubuntu-22.04
 2. [todo] Add a job to cli-ci.yml that builds the caller's release binary the same way on both architectures and applies the same floor check — done when: actionlint passes
 3. [todo] Reproduce the container build locally for rusty-conduit and check the binary's newest GLIBC symbol version — done when: it is 2.35 or older and the binary prints its version in debian:12
 4. [todo] Update the DOX.md lines that describe the runners — done when: `grep -n 'ubuntu-22.04 runner' DOX.md` finds nothing
