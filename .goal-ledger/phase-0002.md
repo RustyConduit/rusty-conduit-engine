@@ -1,6 +1,6 @@
 # phase-0002 — Move GitHub Actions to current majors
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0001
 - Goal: No workflow uses an action major that targets Node.js 20.

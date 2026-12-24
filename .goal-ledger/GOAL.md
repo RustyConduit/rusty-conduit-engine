@@ -25,14 +25,14 @@
 
 ## Phases
 - [done] phase-0001 — Move dependencies to current stable versions
-- [todo] phase-0002 — Move GitHub Actions to current majors
+- [ongoing] phase-0002 — Move GitHub Actions to current majors
 - [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0002 delegated
+- Current position: phase-0002 executing
 - Next role: executor
-- Next action: execute phase-0002
+- Next action: finish phase-0002
 - Last verified evidence: the phase-0001 Verify block exits 0
 - Blockers: none
 
