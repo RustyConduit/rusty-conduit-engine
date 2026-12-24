@@ -4,9 +4,9 @@
 - Goal ID: 20261224-dependency-refresh
 - Outcome: The engine builds on current stable dependency majors, every workflow uses current action majors, the CLIs' Linux release binaries are built in an Ubuntu 22.04 container instead of the retiring ubuntu-22.04 runners while keeping the glibc 2.35 floor, and the crate is at 0.8.1.
 - Done when: the Full verification command exits 0, no workflow names an ubuntu-22.04 runner or an action major that targets Node.js 20, and pull request CI is green without Node.js 20 warnings.
-- Goal status: executing
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0003
+- Last completed phase: phase-0004
 
 ## Execution
 - Execution mode: delegated
@@ -27,20 +27,20 @@
 - [done] phase-0001 — Move dependencies to current stable versions
 - [done] phase-0002 — Move GitHub Actions to current majors
 - [done] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
-- [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
+- [done] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0003 done
+- Current position: completed
 - Next role: planner
-- Next action: run phase-0004
-- Last verified evidence: container build of rusty-conduit needs glibc 2.34 and runs on Debian 12
+- Next action: none
+- Last verified evidence: Full verification exit 0 on 2026-12-24, 759 tests passed
 - Blockers: none
 
 ## Review
-- Reviewed by: none
-- Verification result: none
-- Diff reviewed: none
-- Findings: none
+- Reviewed by: planner (Claude Opus 5.6), 2026-12-24
+- Verification result: Full verification exit 0: fmt, clippy for three feature sets, 759 tests passed, PURE_RUST_CRYPTO_OK, actionlint clean
+- Diff reviewed: aa45596..HEAD, read in full except Cargo.lock, whose package list was compared; every changed path is in a phase scope
+- Findings: none; Windows, Linux, and the amd64 container build are proven by pull request CI, here and in the CLIs
 
 ## Log
 - created ledger with 4 phases; replaces the completed ledger 20261130-glibc-floor (kept in Git history)
@@ -53,3 +53,5 @@
 - phase-0002 done: eight actions moved to Node.js 24 majors, no breaking change affects these workflows, Verify exits 0
 - planner verified phase-0002: only 22 uses: lines changed, actionlint clean; started phase-0003
 - planner completed phase-0003
+- planner completed phase-0004 and Gate D passed
+- accepted under the approval the user gave on 2026-12-24 (merge by the planner once CI and review pass); the squash merge happens only if pull request CI is green
