@@ -12,12 +12,13 @@ Consumers pin the engine by tag, so they need a release to pick up the new depen
 No public API or behaviour changes are intended, so this is a patch release. The tag is pushed only after the merge.
 
 ## Scope
-- In: Cargo.toml, Cargo.lock, README.md, docs/, DOX.md
+- In: docs/DIVERGENCE-LEDGER.md, Cargo.toml, Cargo.lock, README.md, docs/, DOX.md
 - Out: src/, tests/, .github/
 
 ## Sub-tasks
 1. [todo] Set `version = "0.8.1"` in Cargo.toml and refresh the crate's own entry in Cargo.lock — done when: `cargo metadata --locked` reports 0.8.1
 2. [todo] Update the docs that name the current engine version as the one to depend on — done when: no install instruction names v0.8.0
+3. [todo] Add entry M-29 to docs/DIVERGENCE-LEDGER.md: with rustls 0.23.48 and later the ring provider prefers P-384 over X25519 and P-256, and a TLS 1.3 listener picks the most secure group the client offers; the platform verifier trims one trailing dot from the server name — done when: `grep -q "M-29" docs/DIVERGENCE-LEDGER.md`
 
 ## Verify
 ```sh

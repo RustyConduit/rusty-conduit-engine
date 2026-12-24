@@ -30,11 +30,11 @@
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0001 needs-human
-- Next role: planner
-- Next action: resolve phase-0001 blocker
+- Current position: phase-0001 delegated again after the planner answered
+- Next role: executor
+- Next action: execute phase-0001 from sub-task 4
 - Last verified evidence: all three cargo test runs, cargo fmt and the crypto check pass; the three clippy runs fail
-- Blockers: Verify fails: the three clippy commands (-D warnings) reject rustls::crypto::ring::default_provider(), deprecated since rustls 0.23.48 ("no support for post-quantum algorithms"; lock moved 0.23.46 -> 0.23.49), at src/upstream/http.rs:40 (in scope) and src/mitm/mod.rs:29 (NOT in Scope: In). Question: how should the engine handle it: (a) add src/mitm/mod.rs to scope and put a narrow allow(deprecated) attribute on both ring calls, (b) hold rustls at 0.23.47 in Cargo.lock, or (c) build the CryptoProvider by hand or change provider?
+- Blockers: none
 
 ## Review
 - Reviewed by: none
@@ -47,3 +47,4 @@
 - user approved Gates A to C on 2026-12-24: all repos upgraded to current versions (LTS where one exists), goal branches, pull requests, merge by the planner once CI and Gate D pass, and one engine release for the consumers
 - user decision 2026-12-24: keep the glibc 2.35 floor. GitHub began deprecating the Ubuntu 22.04 runners on 2026-09-17 and stops supporting them on 2027-04-17
 - phase-0001 escalated: rustls 0.23.48+ deprecates the ring default provider, and one of its two uses is out of scope
+- planner answered the phase-0001 escalation: keep the ring provider with a narrow allow(deprecated); accept the verifier change; record both in the divergence ledger in phase-0004

@@ -1,6 +1,6 @@
 # phase-0001 — Move dependencies to current stable versions
 
-- Status: needs-human — reason: Verify fails: the three clippy commands (-D warnings) reject rustls::crypto::ring::default_provider(), deprecated since rustls 0.23.48 ("no support for post-quantum algorithms"; lock moved 0.23.46 -> 0.23.49), at src/upstream/http.rs:40 (in scope) and src/mitm/mod.rs:29 (NOT in Scope: In). Question: how should the engine handle it: (a) add src/mitm/mod.rs to scope and put a narrow allow(deprecated) attribute on both ring calls, (b) hold rustls at 0.23.47 in Cargo.lock, or (c) build the CryptoProvider by hand or change provider?
+- Status: todo
 - Owner: executor
 - Depends on: none
 - Goal: Every direct dependency allows its newest stable release and Cargo.lock is fully refreshed.
@@ -13,14 +13,19 @@ Everything else moves with `cargo update` inside its current requirement.
 Pre-releases are not wanted: dashmap stays on 6 (7 is a release candidate), rustls stays on 0.23 (0.24 is a dev release).
 This library verifies upstream TLS certificates, so certificate checking must be exactly as strict afterwards as before.
 
+Planner decisions after the escalation (2026-12-24, checked against the rustls 0.23.49 source):
+the ring provider stays, because aws-lc is banned here and rustls deprecates ring only for lacking post-quantum key exchange;
+the verifier's trailing-dot trimming is accepted, because `example.com.` and `example.com` name the same host.
+
 ## Scope
-- In: Cargo.toml, Cargo.lock, src/upstream/http.rs, src/http/mitm_tunnel.rs, src/import/airswitch.rs, src/mitm/ca.rs
+- In: Cargo.toml, Cargo.lock, src/upstream/http.rs, src/http/mitm_tunnel.rs, src/import/airswitch.rs, src/mitm/ca.rs, src/mitm/mod.rs
 - Out: .github/, docs/, DOX.md, README.md, tests/, examples/, the `version` field in Cargo.toml
 
 ## Sub-tasks
 1. [done] In Cargo.toml set `base64 = "0.23"` and `rustls-platform-verifier = "0.7"`, then run `cargo update` — done when: `cargo update --dry-run` proposes no change
 2. [done] Fix compile errors these two majors cause, only in the source files listed in Scope, without changing behaviour — done when: `cargo check --all-targets --all-features --locked` exits 0
 3. [done] Read the rustls-platform-verifier 0.7.0 and 0.7.1 and base64 0.23.0 release notes or changelogs (in `~/.cargo/registry/src/` or on GitHub) and write each behaviour change that touches an API this crate calls into `## Evidence` — done when: Evidence has one line per relevant change, or a line saying there is none
+4. [todo] Put `#[allow(deprecated)]` on the smallest item possible around the two `rustls::crypto::ring::default_provider()` calls (`crypto_provider` in src/mitm/mod.rs, and the `let provider` statement in `client_config` in src/upstream/http.rs), each with a one-line comment: ring is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange — done when: the Verify block exits 0 and no other `allow(deprecated)` exists in src/
 
 ## Verify
 ```sh
@@ -38,6 +43,7 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo
 - sub-task 2: no compile errors, so no source file was changed
 - sub-task 3: read the release notes and diffed the verifier source, 0.6.2 against 0.7.1
 - Verify: all three clippy commands fail on one rustls deprecation; the fix needs src/mitm/mod.rs, which is out of scope, so no fix-up was tried; escalated
+- planner: answered the escalation, added src/mitm/mod.rs to Scope and sub-task 4, returned the phase to todo
 
 ## Evidence
 - (append-only: command → observed result)
