@@ -24,7 +24,7 @@
 - Work upstream at start: none
 
 ## Phases
-- [needs-human — reason: Verify fails: the three clippy commands (-D warnings) reject rustls::crypto::ring::default_provider(), deprecated since rustls 0.23.48 ("no support for post-quantum algorithms"; lock moved 0.23.46 -> 0.23.49), at src/upstream/http.rs:40 (in scope) and src/mitm/mod.rs:29 (NOT in Scope: In). Question: how should the engine handle it: (a) add src/mitm/mod.rs to scope and put a narrow allow(deprecated) attribute on both ring calls, (b) hold rustls at 0.23.47 in Cargo.lock, or (c) build the CryptoProvider by hand or change provider?] phase-0001 — Move dependencies to current stable versions
+- [todo] phase-0001 — Move dependencies to current stable versions
 - [todo] phase-0002 — Move GitHub Actions to current majors
 - [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
