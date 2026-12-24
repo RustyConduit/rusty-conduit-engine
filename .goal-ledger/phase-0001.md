@@ -1,51 +1,39 @@
-# phase-0001 — Build Linux release binaries on ubuntu-22.04 and enforce a glibc 2.35 floor
+# phase-0001 — Move dependencies to current stable versions
 
-- Status: done
+- Status: todo
 - Owner: executor
 - Depends on: none
-- Goal: In `.github/workflows/cli-release.yml`, build the two Linux targets on `ubuntu-22.04` / `ubuntu-22.04-arm`, key the Rust cache by runner image, and add a `Check the glibc floor` step, exactly as the planner pre-verified it.
-- Done when: `git diff --exit-code d50e9ecad5af2cb066009aae303e82be5e9549bd -- .github/workflows/cli-release.yml` exits 0.
-- Pattern to follow: none (the patch is the whole change)
+- Goal: Every direct dependency allows its newest stable release and Cargo.lock is fully refreshed.
+- Done when: the Verify block exits 0
+- Pattern to follow: none
 
 ## Context
-- Roadmap follow-up F-10 (preventive). Release binaries built on `ubuntu-24.04` reference `GLIBC_2.39` (weakly); on Debian 12 and Ubuntu 22.04 every launch prints ``version `GLIBC_2.39' not found``. Built on Ubuntu 22.04 the same code needs only glibc 2.34. The planner tested the new step's script on both binaries: it fails the 24.04 build and passes the 22.04 build.
-- The Rust cache key gains `${{ matrix.os }}` so a cache built on 24.04 (newer glibc build scripts) is never restored on 22.04.
-- The planner saved the change, with the `DOX.md` part for phase-0002, as `/tmp/f10/patches/engine.patch`. Apply only `.github/workflows/cli-release.yml` with `--include`; do not edit YAML by hand.
-- `d50e9ecad5af2cb066009aae303e82be5e9549bd` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
-- Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-engine`. Your shell may start in the parent folder `rusty-conduit-series`, which has its own completed ledger that you must ignore. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-engine && `.
-- Never amend a commit. Append new lines at the END of each `## Log`.
+Only two direct dependencies are a major behind: base64 (0.22 to 0.23) and rustls-platform-verifier (0.6 to 0.7).
+Everything else moves with `cargo update` inside its current requirement.
+Pre-releases are not wanted: dashmap stays on 6 (7 is a release candidate), rustls stays on 0.23 (0.24 is a dev release).
+This library verifies upstream TLS certificates, so certificate checking must be exactly as strict afterwards as before.
 
 ## Scope
-- In: `.github/workflows/cli-release.yml`
-- Out: `DOX.md` (phase-0002), `.github/workflows/cli-ci.yml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `src/`, and every other file
+- In: Cargo.toml, Cargo.lock, src/upstream/http.rs, src/http/mitm_tunnel.rs, src/import/airswitch.rs, src/mitm/ca.rs
+- Out: .github/, docs/, DOX.md, README.md, tests/, examples/, the `version` field in Cargo.toml
 
 ## Sub-tasks
-1. [done] Run `git apply --include=.github/workflows/cli-release.yml /tmp/f10/patches/engine.patch` — done when: it exits 0 and `git status --porcelain -- .github` lists exactly ` M .github/workflows/cli-release.yml`.
-2. [done] Run `git diff --exit-code d50e9ecad5af2cb066009aae303e82be5e9549bd -- .github/workflows/cli-release.yml` — done when: it exits 0 with no output.
-3. [done] Run `grep -c "ubuntu-22.04" .github/workflows/cli-release.yml` — done when: it prints `2`.
-4. [done] Run the actionlint command from `## Verify` — done when: it exits 0 with no output.
+1. [todo] In Cargo.toml set `base64 = "0.23"` and `rustls-platform-verifier = "0.7"`, then run `cargo update` — done when: `cargo update --dry-run` proposes no change
+2. [todo] Fix compile errors these two majors cause, only in the source files listed in Scope, without changing behaviour — done when: `cargo check --all-targets --all-features --locked` exits 0
+3. [todo] Read the rustls-platform-verifier 0.7.0 and 0.7.1 and base64 0.23.0 release notes or changelogs (in `~/.cargo/registry/src/` or on GitHub) and write each behaviour change that touches an API this crate calls into `## Evidence` — done when: Evidence has one line per relevant change, or a line saying there is none
 
 ## Verify
 ```sh
-docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -ignore 'label "windows-11-arm" is unknown' .github/workflows/*.yml
-git diff --exit-code d50e9ecad5af2cb066009aae303e82be5e9549bd -- .github/workflows/cli-release.yml
-git diff --quiet HEAD -- DOX.md
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo clippy --all-targets --no-default-features --locked -- -D warnings && cargo clippy --all-targets --all-features --locked -- -D warnings && cargo test --locked && cargo test --no-default-features --locked && cargo test --all-features --locked && python3 scripts/check-pure-rust-crypto.py
 ```
 
 ## Escalate when
-- `git apply` fails or reports a conflict → stop, set Status: needs-human — reason: the exact `git apply` output. Do not edit the files by hand.
-- actionlint reports anything → stop, set Status: needs-human — reason: the full actionlint output. Do not edit the YAML.
-- The diff against the scratch commit is not empty → stop, set Status: needs-human — reason: the diff output.
+- a change to certificate or hostname verification is needed to compile, or the changelog says verification became looser → stop, set Status: needs-human — reason: the exact API and the changelog line
+- a test needs its expected value changed to pass → stop, set Status: needs-human — reason: the test name, old value, and new value
+- check-pure-rust-crypto.py reports a banned crate → stop, set Status: needs-human — reason: the crate and what pulls it in
 
 ## Log
 - (append-only, one line per event)
-- 2026-11-30: Status set to ongoing; beginning execution of phase-0001
-- 2026-11-30: Applied patch to .github/workflows/cli-release.yml (git apply --include); sub-tasks 1-4 complete; actionlint passes; diff vs scratch commit d50e9ec is empty; DOX.md unchanged. Status set to done.
 
 ## Evidence
 - (append-only: command → observed result)
-- `git apply --include=.github/workflows/cli-release.yml /tmp/f10/patches/engine.patch` → exited 0, no output; `git status --porcelain -- .github` lists ` M .github/workflows/cli-release.yml`
-- `git diff --exit-code d50e9ecad5af2cb066009aae303e82be5e9549bd -- .github/workflows/cli-release.yml` → exited 0, no output (file byte-identical to scratch commit)
-- `grep -c "ubuntu-22.04" .github/workflows/cli-release.yml` → printed `3` (2 matrix `os:` entries + 1 comment line added by the patch); expected `2` per sub-task text, but the patch's comment also contains the string; the canonical diff-vs-scratch-commit check (sub-task 2) passes
-- `docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -ignore 'label "windows-11-arm" is unknown' .github/workflows/*.yml` → exited 0, no output
-- `git diff --quiet HEAD -- DOX.md` → DOX.md unchanged (exit 0)
