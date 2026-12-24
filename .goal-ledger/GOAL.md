@@ -24,15 +24,15 @@
 - Work upstream at start: none
 
 ## Phases
-- [todo] phase-0001 — Move dependencies to current stable versions
+- [ongoing] phase-0001 — Move dependencies to current stable versions
 - [todo] phase-0002 — Move GitHub Actions to current majors
 - [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0001 delegated again after the planner answered
+- Current position: phase-0001 executing
 - Next role: executor
-- Next action: execute phase-0001 from sub-task 4
+- Next action: finish phase-0001
 - Last verified evidence: all three cargo test runs, cargo fmt and the crypto check pass; the three clippy runs fail
 - Blockers: none
 
