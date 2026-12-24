@@ -625,12 +625,24 @@ mod tests {
         assert_eq!(interleave_addrs(v4.clone()), v4);
     }
 
+    /// A loopback port with nothing listening on it.
+    /// Counts up through a range that no system assigns ports from by itself, so a test running at
+    /// the same time can't be handed this port. Each test process starts somewhere else in it.
+    async fn closed_port() -> u16 {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let start = (std::process::id() % 1000) as u16 * 12;
+        loop {
+            let port = 20_000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000;
+            if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                return port;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn happy_eyeballs_skips_refused_candidate_quickly() {
-        let closed_port = {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let closed_port = closed_port().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let open_addr = listener.local_addr().unwrap();
         let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
@@ -658,10 +670,7 @@ mod tests {
 
     #[tokio::test]
     async fn happy_eyeballs_reports_last_error_when_all_fail() {
-        let closed = {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap()
-        };
+        let closed = SocketAddr::from(([127, 0, 0, 1], closed_port().await));
         let timeout = Duration::from_secs(5);
         let err = connect_happy_eyeballs(
             vec![closed, closed],
@@ -677,11 +686,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_upstream_reports_refused() {
-        // Bind then drop to obtain a (very likely) closed port.
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = closed_port().await;
         let err = connect_upstream("127.0.0.1", port, Duration::from_secs(5))
             .await
             .unwrap_err();
