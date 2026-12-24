@@ -18,7 +18,8 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   BINARY: ${{ inputs.binary }}
   # Linux binaries must run on glibc 2.35 (Debian 12, Ubuntu 22.04) and newer, so they are built
-  # on ubuntu-22.04 runners and the build fails if one needs a newer GLIBC_ symbol version.
+  # in an ubuntu:22.04 container (GitHub is retiring its Ubuntu 22.04 runners) and the build fails
+  # if one needs a newer GLIBC_ symbol version. cli-ci.yml repeats this build on every change.
   GLIBC_FLOOR: "2.35"
 
 permissions:
@@ -29,7 +30,7 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -43,16 +44,20 @@ jobs:
     name: Build (${{ matrix.pkg }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    # Empty on macOS and Windows, which means no container.
+    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - pkg: linux-amd64
-            os: ubuntu-22.04
+            os: ubuntu-26.04
+            container: ubuntu:22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
           - pkg: linux-arm64
-            os: ubuntu-22.04-arm
+            os: ubuntu-26.04-arm
+            container: ubuntu:22.04
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
           - pkg: macos-amd64
@@ -73,13 +78,19 @@ jobs:
             archive: zip
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Install build tools in the container
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev zstd
+
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.pkg }}-${{ matrix.os }}
+          key: release-${{ matrix.pkg }}-${{ matrix.container || matrix.os }}
 
       # `--version` reports the tag (without its leading `v`, pre-release suffix included)
       # through the compile-time CONDUIT_RELEASE_VERSION. Bash runs on every matrix runner
@@ -150,7 +161,7 @@ jobs:
           Copy-Item -Recurse README.md, LICENSE, docs "$Stage/"
           Compress-Archive -Path $Stage -DestinationPath "dist/$Stage.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.pkg }}
           path: dist/*
@@ -163,9 +174,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -202,14 +213,14 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-amd64
           path: artifacts/linux-amd64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-arm64
           path: artifacts/linux-arm64
@@ -224,10 +235,10 @@ jobs:
             test -x "dist/linux-${arch}/${BINARY}"
           done
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -235,7 +246,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
@@ -246,7 +257,7 @@ jobs:
             type=semver,pattern={{major}}
 
       - name: Build and push multi-arch image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           target: prebuilt

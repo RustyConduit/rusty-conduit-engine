@@ -25,6 +25,8 @@ use signer::{LeafSigner, SignError};
 ///
 /// Passed explicitly to every rustls config builder, so no global default provider has to
 /// be installed.
+// `ring` is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange.
+#[allow(deprecated)]
 pub fn crypto_provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
