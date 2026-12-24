@@ -6,7 +6,7 @@
 - Done when: the Full verification command exits 0, no workflow names an ubuntu-22.04 runner or an action major that targets Node.js 20, and pull request CI is green without Node.js 20 warnings.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0001
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
@@ -25,15 +25,15 @@
 
 ## Phases
 - [done] phase-0001 — Move dependencies to current stable versions
-- [ongoing] phase-0002 — Move GitHub Actions to current majors
+- [done] phase-0002 — Move GitHub Actions to current majors
 - [todo] phase-0003 — Build Linux release binaries in an Ubuntu 22.04 container
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0002 executing
-- Next role: executor
-- Next action: finish phase-0002
-- Last verified evidence: the phase-0001 Verify block exits 0
+- Current position: phase-0002 done
+- Next role: planner
+- Next action: review phase-0002 and continue
+- Last verified evidence: the phase-0002 Verify block exits 0
 - Blockers: none
 
 ## Review
@@ -50,3 +50,4 @@
 - planner answered the phase-0001 escalation: keep the ring provider with a narrow allow(deprecated); accept the verifier change; record both in the divergence ledger in phase-0004
 - phase-0001 done: dependencies current, ring deprecation allowed at its two uses, Verify exits 0
 - planner verified phase-0001: diff read, clippy ×3 clean, all-features tests 288 passed; delegated phase-0002
+- phase-0002 done: eight actions moved to Node.js 24 majors, no breaking change affects these workflows, Verify exits 0
