@@ -30,9 +30,9 @@
 - [todo] phase-0004 — Bump the crate to 0.8.1 and bring the docs in step
 
 ## Handoff
-- Current position: phase-0001 done
-- Next role: planner
-- Next action: review phase-0001 and continue
+- Current position: phase-0002 delegated
+- Next role: executor
+- Next action: execute phase-0002
 - Last verified evidence: the phase-0001 Verify block exits 0
 - Blockers: none
 
@@ -49,3 +49,4 @@
 - phase-0001 escalated: rustls 0.23.48+ deprecates the ring default provider, and one of its two uses is out of scope
 - planner answered the phase-0001 escalation: keep the ring provider with a narrow allow(deprecated); accept the verifier change; record both in the divergence ledger in phase-0004
 - phase-0001 done: dependencies current, ring deprecation allowed at its two uses, Verify exits 0
+- planner verified phase-0001: diff read, clippy ×3 clean, all-features tests 288 passed; delegated phase-0002
