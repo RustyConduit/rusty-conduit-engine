@@ -1,6 +1,6 @@
 # phase-0001 — Move dependencies to current stable versions
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: none
 - Goal: Every direct dependency allows its newest stable release and Cargo.lock is fully refreshed.
