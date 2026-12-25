@@ -11,7 +11,8 @@
 //! - `DirectProfile` → built-in `direct`; `SystemProfile` → `direct` with a warning.
 //! - `FixedProfile` → a `[profiles.<slug>]` proxy (`http`, `https`, `socks5`, `socks4a`)
 //!   with credentials and `bypass`, or a `composite` profile with per-scheme sub-profiles
-//!   when `proxyForHttp` / `proxyForHttps` differ from `fallbackProxy`.
+//!   when `proxyForHttp` / `proxyForHttps` differ from `fallbackProxy`. `proxyForWs` is
+//!   ignored, with a warning when WebSockets would use another proxy.
 //! - The selected `SwitchProfile` becomes `[routing]`. Rules that point at another
 //!   `SwitchProfile`, `VirtualProfile`, or inline rule list are flattened in evaluation
 //!   order (nested conditions are ANDed into the outer rule) with cycle detection.
@@ -659,6 +660,21 @@ impl<'a> Converter<'a> {
                 "profile {name:?}: proxyForFtp is ignored (FTP is not proxied)"
             ));
         }
+        // Browsers send ws:// and wss:// to an HTTP proxy as CONNECT, which is routed with
+        // scheme "https", so a separate WebSocket proxy cannot be represented.
+        let ws = self.proxy_of(name, v, "proxyForWs");
+        if ws.is_some() && ws.as_ref() != https.as_ref().or(fallback.as_ref()) {
+            let instead = if https.is_some() {
+                "use proxyForHttps"
+            } else if fallback.is_some() {
+                "use fallbackProxy"
+            } else {
+                "go direct"
+            };
+            self.warnings.push(format!(
+                "profile {name:?}: proxyForWs is ignored (WebSockets arrive as CONNECT and {instead})"
+            ));
+        }
 
         let mut bypass = Vec::new();
         if let Some(list) = v.get("bypassList").and_then(Value::as_array) {
@@ -695,8 +711,9 @@ impl<'a> Converter<'a> {
 
         if per_http.is_none() && per_https.is_none() {
             let Some(proxy) = fallback else {
+                let other = if ws.is_some() { "other " } else { "" };
                 self.warnings.push(format!(
-                    "profile {name:?} has no proxy server configured; mapped to \"direct\""
+                    "profile {name:?} has no {other}proxy server configured; mapped to \"direct\""
                 ));
                 return Leaf::Target(PROFILE_DIRECT.to_string());
             };
@@ -1751,6 +1768,82 @@ mod tests {
         assert_eq!(c.fallback_proxy.as_deref(), Some("split_fallback"));
         assert_eq!(imp.profiles[2].config.kind, ProfileType::Https);
         assert_eq!(imp.profiles[3].config.username.as_deref(), Some("u"));
+    }
+
+    /// Import a FixedProfile "P" with the given properties; returns the warnings about it.
+    fn fixed_warnings(props: &str) -> (Imported, Vec<String>) {
+        let imp = conv(&format!(
+            r#"{{"+P":{{"name":"P","profileType":"FixedProfile",{props}}}}}"#
+        ));
+        let about_p = |w: &&String| w.starts_with("profile \"P\"");
+        let warnings = imp.warnings.iter().filter(about_p).cloned().collect();
+        (imp, warnings)
+    }
+
+    #[test]
+    fn different_websocket_proxy_warns_and_names_the_proxy_used_instead() {
+        const WS: &str = r#""proxyForWs":{"scheme":"socks5","host":"w","port":1080}"#;
+        const HTTP: &str = r#""proxyForHttp":{"scheme":"http","host":"h","port":8080}"#;
+        const HTTPS: &str = r#""proxyForHttps":{"scheme":"http","host":"s","port":8080}"#;
+        const FALLBACK: &str = r#""fallbackProxy":{"scheme":"http","host":"f","port":8080}"#;
+        for (others, instead) in [
+            (format!("{HTTPS},{FALLBACK}"), "use proxyForHttps"),
+            (FALLBACK.to_string(), "use fallbackProxy"),
+            (HTTP.to_string(), "go direct"),
+        ] {
+            let (imp, warnings) = fixed_warnings(&format!("{others},{WS}"));
+            assert_eq!(
+                warnings,
+                [format!(
+                    "profile \"P\": proxyForWs is ignored (WebSockets arrive as CONNECT and {instead})"
+                )]
+            );
+            assert!(imp
+                .profiles
+                .iter()
+                .all(|p| p.config.host.as_deref() != Some("w")));
+        }
+    }
+
+    #[test]
+    fn websocket_proxy_equal_to_the_one_used_does_not_warn() {
+        for props in [
+            r#""fallbackProxy":{"scheme":"http","host":"f","port":1},
+               "proxyForWs":{"scheme":"http","host":"f","port":1}"#,
+            r#""fallbackProxy":{"scheme":"http","host":"f","port":1},
+               "proxyForHttps":{"scheme":"http","host":"s","port":2},
+               "proxyForWs":{"scheme":"http","host":"s","port":2}"#,
+            r#""fallbackProxy":{"scheme":"http","host":"f","port":1},"proxyForWs":null"#,
+        ] {
+            let (_, warnings) = fixed_warnings(props);
+            assert!(warnings.is_empty(), "{props}: {warnings:?}");
+        }
+        // The default proxy is not the one used when proxyForHttps is set.
+        let (_, warnings) = fixed_warnings(
+            r#""fallbackProxy":{"scheme":"http","host":"f","port":1},
+               "proxyForHttps":{"scheme":"http","host":"s","port":2},
+               "proxyForWs":{"scheme":"http","host":"f","port":1}"#,
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn profile_with_only_a_websocket_proxy_maps_to_direct() {
+        let (imp, warnings) =
+            fixed_warnings(r#""proxyForWs":{"scheme":"http","host":"w","port":8080}"#);
+        assert!(imp.profiles.is_empty());
+        assert_eq!(
+            warnings,
+            [
+                "profile \"P\": proxyForWs is ignored (WebSockets arrive as CONNECT and go direct)",
+                "profile \"P\" has no other proxy server configured; mapped to \"direct\"",
+            ]
+        );
+        let (_, warnings) = fixed_warnings(r#""bypassList":[]"#);
+        assert_eq!(
+            warnings,
+            ["profile \"P\" has no proxy server configured; mapped to \"direct\""]
+        );
     }
 
     #[test]
