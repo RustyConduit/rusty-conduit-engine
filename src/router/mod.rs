@@ -6,11 +6,13 @@
 //!
 //! 1. applies the global `[filter]` allow/block list (denials return [`AccessDenied`],
 //!    logged as `status=denied_by_filter`);
-//! 2. selects the rule table: `[routing.http]` / `[routing.socks]` when present for the
+//! 2. applies the blocklists ([`RoutingInput::blocklists`]) to the host, with the same kind of
+//!    denial, read from the lists' current contents;
+//! 3. selects the rule table: `[routing.http]` / `[routing.socks]` when present for the
 //!    inbound protocol, otherwise the unified `[routing]` table;
-//! 3. evaluates rules strictly top to bottom (AND across fields, OR within a field), falling
+//! 4. evaluates rules strictly top to bottom (AND across fields, OR within a field), falling
 //!    back to the table default;
-//! 4. resolves each name of the target (single profile or failover chain) through composite
+//! 5. resolves each name of the target (single profile or failover chain) through composite
 //!    per-scheme profiles and profile-level `bypass` lists.
 //!
 //! Split-table fallback order: the split table's rules; then, with `inherit = true`, the
@@ -25,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
+use crate::blocklist::BlocklistPolicy;
 use crate::filter::{AccessDenied, CompiledFilter};
 use crate::routing::{
     Inbound, ProfileConfig, ProfileType, RoutingInput, RuleConfig, Target, PROFILE_DIRECT,
@@ -281,6 +284,7 @@ pub struct Router {
     profiles: BTreeMap<String, ProfileConfig>,
     bypass: BTreeMap<String, BypassList>,
     filter: Option<CompiledFilter>,
+    blocklists: Option<BlocklistPolicy>,
     notices: Vec<String>,
 }
 
@@ -326,6 +330,7 @@ impl Router {
             profiles: cfg.profiles_with_builtins(),
             bypass,
             filter: cfg.filter.clone().map(CompiledFilter::new),
+            blocklists: cfg.blocklists.clone(),
             notices: validate::url_rule_notices(r, cfg.mitm_enabled),
         })
     }
@@ -433,6 +438,9 @@ impl Router {
         let host = condition::normalize_host_cow(req.host);
         if let Some(f) = &self.filter {
             f.check_host(&host)?;
+        }
+        if let Some(b) = &self.blocklists {
+            b.check_host(&host)?;
         }
         let url_scheme = req
             .url
@@ -630,7 +638,10 @@ fn split_host_port(s: &str, default_port: u16) -> Result<(String, u16), String> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::blocklist::Blocklists;
     use crate::routing::test_support;
 
     fn router(text: &str) -> Router {
@@ -972,6 +983,66 @@ mod tests {
                 &SystemResolver
             )
             .is_ok());
+    }
+
+    /// A router for `text` whose only blocklist, `ads`, holds `list`.
+    fn router_with_list(text: &str, list: &str, allow: &[&str]) -> (Router, Arc<Blocklists>) {
+        let lists = Arc::new(Blocklists::new(vec!["ads".into()]).unwrap());
+        lists.update(vec![(0, Some(lists.parse(list)))]);
+        let allow = allow.iter().map(|rule| rule.parse().unwrap()).collect();
+        let mut input = test_support::input(text);
+        input.blocklists = Some(BlocklistPolicy::all(Arc::clone(&lists)).with_exceptions(allow));
+        (Router::from_input(&input).unwrap(), lists)
+    }
+
+    fn denial(r: &Router, host: &str) -> Option<String> {
+        r.route_with(
+            &RouteRequest::new(Inbound::Http, host, 443),
+            &NOON,
+            &SystemResolver,
+        )
+        .err()
+        .map(|e| e.0)
+    }
+
+    #[test]
+    fn blocklists_refuse_hosts_except_the_users_exceptions() {
+        let (r, _) = router_with_list("", "ads.example", &["ok.ads.example"]);
+        assert_eq!(
+            denial(&r, "X.ads.example.").as_deref(),
+            Some("destination x.ads.example is blocklisted by ads")
+        );
+        assert_eq!(denial(&r, "ok.ads.example"), None);
+        assert_eq!(denial(&r, "other.example"), None);
+    }
+
+    #[test]
+    fn global_filter_runs_before_blocklists() {
+        let (r, _) = router_with_list(
+            "[filter]\nblock = [\"*.ads.example\"]\n",
+            "ads.example",
+            &[],
+        );
+        assert_eq!(
+            denial(&r, "x.ads.example").as_deref(),
+            Some("destination x.ads.example is blocklisted")
+        );
+        // Only the list blocks the name itself.
+        assert_eq!(
+            denial(&r, "ads.example").as_deref(),
+            Some("destination ads.example is blocklisted by ads")
+        );
+    }
+
+    #[test]
+    fn blocklist_updates_reach_an_existing_router() {
+        let (r, lists) = router_with_list("", "ads.example", &[]);
+        assert_eq!(denial(&r, "new.example"), None);
+        lists.update(vec![(0, Some(lists.parse("new.example")))]);
+        assert!(denial(&r, "new.example")
+            .unwrap()
+            .contains("blocklisted by ads"));
+        assert_eq!(denial(&r, "ads.example"), None);
     }
 
     #[test]

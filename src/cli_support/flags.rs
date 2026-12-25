@@ -9,7 +9,7 @@
 //! | :--- | :--- |
 //! | `SharedConfigFlag` | `--config` (global) |
 //! | `SharedListenFlags` | `--bind`, `--http-port`, `--socks-port` |
-//! | `SharedConnectionFlags` | `--max-connections`, `--tcp-keepalive`, `--tcp-keepalive-interval`, `--tcp-keepalive-retries`, `--allow`, `--block` |
+//! | `SharedConnectionFlags` | `--max-connections`, `--tcp-keepalive`, `--tcp-keepalive-interval`, `--tcp-keepalive-retries`, `--allow`, `--block`, `--block-list` |
 //! | `SharedMitmLogFlags` | `--mitm-ca-cert` … `--mitm-insecure`, `--socks-block-web`, `--error-page`, `--log-level`, `--log-format`, `--http-access-log`, `--socks-log` |
 //!
 //! Every flag reads the environment variable `<env_prefix><FLAG>` (upper case, `-` → `_`).
@@ -26,7 +26,8 @@ pub fn parse_duration(value: &str) -> Result<Duration, humantime::DurationError>
 ///
 /// `env_prefix` is the CLI's environment-variable prefix, for example `"RUSTY_CONDUIT_"`.
 /// Add `reverse_proxy = true` for a CLI with a reverse proxy (`rusty-conduit-ssh`): the
-/// `--tcp-keepalive`, `--allow`, and `--block` help texts then name the forward proxy.
+/// `--tcp-keepalive`, `--allow`, `--block`, and `--block-list` help texts then name the forward
+/// proxy.
 ///
 /// The calling crate must depend on `clap` 4 with the `derive` and `env` features.
 ///
@@ -49,7 +50,8 @@ macro_rules! shared_cli_flags {
             @emit $prefix,
             "Idle time before TCP keepalive probes start on client and upstream sockets, 0 = disabled [default: 60s]",
             "Allowlist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist",
-            "Blocklist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"
+            "Blocklist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions",
+            "Blocklist file: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"
         );
     };
     (env_prefix = $prefix:literal, reverse_proxy = true $(,)?) => {
@@ -57,10 +59,11 @@ macro_rules! shared_cli_flags {
             @emit $prefix,
             "Idle time before TCP keepalive probes start on forward and reverse client and upstream sockets, 0 = disabled [default: 60s]",
             "Allowlist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist",
-            "Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"
+            "Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions",
+            "Blocklist file for the forward proxy: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"
         );
     };
-    (@emit $prefix:literal, $keepalive_help:literal, $allow_help:literal, $block_help:literal) => {
+    (@emit $prefix:literal, $keepalive_help:literal, $allow_help:literal, $block_help:literal, $block_list_help:literal) => {
         /// `--config` (see `rusty_conduit_engine::shared_cli_flags!`).
         #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedConfigFlag {
@@ -102,7 +105,7 @@ macro_rules! shared_cli_flags {
             pub socks_port: Option<u16>,
         }
 
-        /// `--max-connections`, the TCP keepalive flags, `--allow`, `--block` (see
+        /// `--max-connections`, the TCP keepalive flags, `--allow`, `--block`, `--block-list` (see
         /// `rusty_conduit_engine::shared_cli_flags!`).
         #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedConnectionFlags {
@@ -157,6 +160,15 @@ macro_rules! shared_cli_flags {
                 help = $block_help
             )]
             pub block: Vec<$crate::filter::FilterRule>,
+
+            #[arg(
+                long,
+                value_name = "PATH",
+                value_delimiter = ',',
+                env = concat!($prefix, "BLOCK_LIST"),
+                help = $block_list_help
+            )]
+            pub block_list: Vec<::std::path::PathBuf>,
         }
 
         /// The MITM, error-page, and logging flags (see

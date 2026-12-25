@@ -6,8 +6,8 @@
 //! formats; this crate never reads configuration files itself.
 //!
 //! [`RoutingInput`] gathers everything needed to validate and compile that model (profiles,
-//! routing table, global destination filter, MITM flag, active listeners, keepalive and
-//! connect timeout) without depending on any CLI configuration type. [`RoutingState`] is
+//! routing table, global destination filter, blocklists, MITM flag, active listeners, keepalive
+//! and connect timeout) without depending on any CLI configuration type. [`RoutingState`] is
 //! one compiled, immutable snapshot (router + upstream dialers) and [`SharedRouting`] the
 //! lock-free hot-swappable handle the protocol engines read from.
 //!
@@ -29,6 +29,7 @@ use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::blocklist::BlocklistPolicy;
 use crate::filter::AccessDenied;
 use crate::filter::HostFilter;
 use crate::net::KeepaliveSettings;
@@ -470,6 +471,8 @@ pub struct RoutingInput {
     pub routing: RoutingConfig,
     /// Global destination filter (`None` = unfiltered).
     pub filter: Option<HostFilter>,
+    /// Blocklists checked on every request's host after `filter` (`None` = none).
+    pub blocklists: Option<BlocklistPolicy>,
     /// Whether HTTPS MITM inspection is enabled (affects URL-rule notices only).
     pub mitm_enabled: bool,
     /// Active `(bind, port)` listener addresses, used for self-loop detection.
@@ -486,6 +489,7 @@ impl Default for RoutingInput {
             profiles: BTreeMap::new(),
             routing: RoutingConfig::default(),
             filter: None,
+            blocklists: None,
             mitm_enabled: false,
             listeners: Vec::new(),
             keepalive: Some(KeepaliveSettings::DEFAULT),
@@ -1390,6 +1394,28 @@ mod tests {
 
     fn state(text: &str) -> RoutingState {
         RoutingState::from_input(&test_support::input(text), DialerOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn blocklists_default_to_none_and_reach_the_router() {
+        use crate::blocklist::Blocklists;
+
+        let mut input = RoutingInput::default();
+        assert_eq!(input.blocklists, None);
+        let lists = Arc::new(Blocklists::new(vec!["ads".into()]).unwrap());
+        lists.update(vec![(0, Some(lists.parse("ads.example.com")))]);
+        input.blocklists = Some(BlocklistPolicy::all(lists));
+        assert_eq!(input, input.clone());
+        assert_ne!(input, RoutingInput::default());
+
+        let state = RoutingState::from_input(&input, DialerOptions::default()).unwrap();
+        let req = |host| RouteRequest::new(Inbound::Http, host, 443);
+        assert!(state.resolve(&req("x.ads.example.com")).is_err());
+        assert!(state.resolve(&req("example.com")).is_ok());
+        // Pre-resolved addresses do not skip the check.
+        assert!(state
+            .resolve_with_ips(&req("ads.example.com"), &[])
+            .is_some_and(|decision| decision.is_err()));
     }
 
     const PROFILES: &str = "[profiles.a]\ntype = \"http\"\nhost = \"h\"\nport = 1\n\n[profiles.b]\ntype = \"http\"\nhost = \"h\"\nport = 2\n\n";

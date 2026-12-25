@@ -1,8 +1,9 @@
 //! Support code shared by the rusty-conduit CLIs, behind the opt-in `cli-support` feature:
 //! open-file limit raising, startup path preflight, the shutdown signal, the `app_version!`
-//! macro, the family-wide command-line flags (`shared_cli_flags!`), and shared config-file
-//! section types. Default builds never include it.
+//! macro, the family-wide command-line flags (`shared_cli_flags!`), the `--block-list` file
+//! loader, and shared config-file section types. Default builds never include it.
 
+pub mod blocklists;
 pub mod fdlimit;
 pub mod file;
 pub mod flags;

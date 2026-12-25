@@ -194,6 +194,18 @@ impl HostFilter {
         }
     }
 
+    /// Like [`Self::from_lists`], for a configuration that also uses blocklists: `allow` then only
+    /// holds exceptions, so without `block` rules there is no filter (never an allowlist).
+    pub fn from_lists_with_blocklists(
+        allow: Vec<FilterRule>,
+        block: Vec<FilterRule>,
+    ) -> Option<Self> {
+        if block.is_empty() {
+            return None;
+        }
+        Self::from_lists(allow, block)
+    }
+
     /// Policy mode label for summaries and logs (`allow`, `block`, or `block-except`).
     pub fn mode_str(&self) -> &'static str {
         match self {
@@ -342,13 +354,13 @@ impl HostFilter {
 
 /// The domain rules of one list, indexed: exact names and `*.suffix` (subdomains only).
 #[derive(Debug, Clone, Default)]
-struct DomainIndex {
+pub(crate) struct DomainIndex {
     exact: HashSet<String>,
     subdomains_of: HashSet<String>,
 }
 
 impl DomainIndex {
-    fn new(rules: &[FilterRule]) -> Self {
+    pub(crate) fn new(rules: &[FilterRule]) -> Self {
         let mut index = Self::default();
         for rule in rules {
             match rule {
@@ -365,7 +377,7 @@ impl DomainIndex {
     }
 
     /// Same answer as `rules.iter().any(|r| r.matches_domain(domain))`.
-    fn matches(&self, domain: &str) -> bool {
+    pub(crate) fn matches(&self, domain: &str) -> bool {
         if self.exact.contains(domain) {
             return true;
         }
@@ -425,7 +437,7 @@ pub(crate) fn normalize_domain(host: &str) -> String {
     lowered.strip_suffix('.').unwrap_or(&lowered).to_string()
 }
 
-fn strip_brackets(host: &str) -> &str {
+pub(crate) fn strip_brackets(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
@@ -484,7 +496,7 @@ fn cidr_contains(network: IpAddr, prefix: u8, ip: IpAddr) -> bool {
     }
 }
 
-fn validate_domain(domain: &str, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_domain(domain: &str, raw: &str) -> Result<(), String> {
     if domain.is_empty() || domain.len() > 253 {
         return Err(format!("invalid domain in filter rule {raw:?}"));
     }
@@ -712,6 +724,22 @@ mod tests {
             HostFilter::from_lists(vec![], vec![rule("a.example")]),
             Some(HostFilter::Block(_))
         ));
+    }
+
+    #[test]
+    fn with_blocklists_allow_rules_alone_are_no_filter() {
+        let allow = || vec![rule("ok.example.com"), rule("10.0.0.0/8")];
+        let block = || vec![rule("*.example.com")];
+        assert_eq!(
+            HostFilter::from_lists_with_blocklists(allow(), vec![]),
+            None
+        );
+        assert_eq!(HostFilter::from_lists_with_blocklists(vec![], vec![]), None);
+        for allow in [vec![], allow()] {
+            let filter = HostFilter::from_lists_with_blocklists(allow.clone(), block());
+            assert!(filter.is_some());
+            assert_eq!(filter, HostFilter::from_lists(allow, block()));
+        }
     }
 
     #[test]

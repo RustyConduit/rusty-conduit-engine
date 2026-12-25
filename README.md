@@ -40,7 +40,9 @@ inbound, and `<local>`/IP/CIDR bypass conditions keep working.
 `routing` (profile and rule model, `RoutingState` snapshots, counters, `RouteResolver`), `router`
 (rule matching and validation), `upstream` (direct, HTTP, SOCKS4a/5, block, and external dialers),
 `http`, `socks`, `mitm` (HTTPS MITM, CA loading from files or PEM bytes), `server` and `mux`
-(listeners), `filter`, `net`, and `logging` (log lines and the `AccessRecord` sink).
+(listeners), `filter`, `blocklist`, `net`, and `logging` (log lines and the `AccessRecord` sink).
+`blocklist` blocks the domains on large third-party lists (domain lists, hosts files, AdGuard DNS
+filters), which several proxies can share and which can be replaced while they run.
 
 ## Pure-Rust crypto policy
 

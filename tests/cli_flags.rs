@@ -16,6 +16,7 @@ const SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("tcp-keepalive-retries", Some("N"), "Unanswered TCP keepalive probes before the connection is closed [default: 5]"),
     ("allow", Some("RULE"), "Allowlist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist"),
     ("block", Some("RULE"), "Blocklist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"),
+    ("block-list", Some("PATH"), "Blocklist file: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"),
     ("mitm-ca-cert", Some("PATH"), "Path to PEM-encoded CA certificate (enables MITM together with --mitm-ca-key)"),
     ("mitm-ca-key", Some("PATH"), "Path to PEM-encoded CA private key"),
     ("mitm-ca-p12", Some("PATH"), "Path to PKCS#12 (.p12/.pfx) CA bundle (enables MITM)"),
@@ -46,6 +47,7 @@ const SSH_SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("tcp-keepalive-retries", Some("N"), "Unanswered TCP keepalive probes before the connection is closed [default: 5]"),
     ("allow", Some("RULE"), "Allowlist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist"),
     ("block", Some("RULE"), "Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"),
+    ("block-list", Some("PATH"), "Blocklist file for the forward proxy: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"),
     ("mitm-ca-cert", Some("PATH"), "Path to PEM-encoded CA certificate (enables MITM together with --mitm-ca-key)"),
     ("mitm-ca-key", Some("PATH"), "Path to PEM-encoded CA private key"),
     ("mitm-ca-p12", Some("PATH"), "Path to PKCS#12 (.p12/.pfx) CA bundle (enables MITM)"),
@@ -185,6 +187,10 @@ fn values_parse_from_flags_and_debug_redacts_the_passphrase() {
         "90s",
         "--allow",
         "a.example,10.0.0.0/8",
+        "--block-list",
+        "lists/a.txt,b.txt",
+        "--block-list",
+        "c.txt",
         "--mitm-ca-passphrase",
         "s3cret",
         "--mitm-insecure",
@@ -198,6 +204,10 @@ fn values_parse_from_flags_and_debug_redacts_the_passphrase() {
         Some(std::time::Duration::from_secs(90))
     );
     assert_eq!(cli.connection.allow.len(), 2);
+    assert_eq!(
+        cli.connection.block_list,
+        ["lists/a.txt", "b.txt", "c.txt"].map(std::path::PathBuf::from)
+    );
     assert!(cli.mitm_log.mitm_insecure);
     let debug = format!("{cli:?}");
     assert!(!debug.contains("s3cret"), "{debug}");
