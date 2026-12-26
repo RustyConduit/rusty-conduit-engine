@@ -1,6 +1,6 @@
 //! HTTPS `CONNECT` interception (MITM ON) over Auto Switch routed upstreams.
 //!
-//! After the client received `200 Connection Established` ([`super::RequestCtx`] hands the
+//! After the client received `200 Connection Established` (`super::RequestCtx` hands the
 //! upgraded stream to [`MitmInterceptor`]):
 //!
 //! 1. `tokio_rustls::LazyConfigAcceptor` reads the client's `ClientHello` (SNI + ALPN).

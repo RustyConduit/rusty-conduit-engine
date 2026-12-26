@@ -51,7 +51,7 @@ const HOP_BY_HOP: [&str; 10] = [
 ];
 
 /// Remove hop-by-hop headers: every header named in `Connection` / `Proxy-Connection`,
-/// then the fixed [`HOP_BY_HOP`] set.
+/// then the fixed `HOP_BY_HOP` set.
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = [
         header::CONNECTION,

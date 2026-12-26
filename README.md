@@ -64,6 +64,7 @@ cargo clippy --all-targets -- -D warnings
 cargo check --no-default-features
 cargo test
 cargo test --no-default-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 python3 scripts/check-pure-rust-crypto.py
 ```
 

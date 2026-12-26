@@ -963,7 +963,7 @@ pub enum Condition {
     /// Inclusive minute-of-day windows; `start > end` wraps around midnight.
     Time(Vec<(u16, u16)>),
     /// `url_wildcard` patterns as one regex. `hosts` holds each pattern's literal host (see
-    /// [`url_wildcard_host`]) when every pattern has one, for the router's first-match index.
+    /// `url_wildcard_host`) when every pattern has one, for the router's first-match index.
     UrlWildcard {
         re: Regex,
         hosts: Option<Vec<String>>,
