@@ -1,7 +1,7 @@
 //! AirSwitch / ZeroOmega / SwitchyOmega `.bak` importer, behind the opt-in `import` feature.
 //!
-//! [`convert`](crate::import::convert) maps a `.bak` backup onto routing profiles and rules;
-//! [`render_toml`](crate::import::render_toml) writes them as a commented TOML configuration.
+//! `convert` maps a `.bak` backup onto routing profiles and rules; `render_toml` writes
+//! them as a commented TOML configuration.
 
 pub mod airswitch;
 
