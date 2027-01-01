@@ -30,12 +30,13 @@
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [done] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [done] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
+- [ongoing] phase-0007 — Strip userinfo from refused CONNECT debug log (Gate D remediation)
 
 ## Handoff
-- Current position: phase-0006 done
+- Current position: phase-0007 ongoing (planner remediation from Gate D review)
 - Next role: planner
-- Next action: review phase-0006 and continue
-- Last verified evidence: full verification suite exits 0 (366 tests with `--all-features`, PURE_RUST_CRYPTO_OK)
+- Next action: fix src/http/tunnel.rs debug log userinfo leak and re-run Gate D
+- Last verified evidence: Gate D full verification passed (366 tests --all-features, PURE_RUST_CRYPTO_OK); 1 finding in src/http/tunnel.rs:43-47
 - Blockers: none
 
 ## Review
@@ -59,3 +60,4 @@
 - phase-0005 done: actions pinned to commit SHAs, least-privilege `ci.yml` and `release.yml` tokens, no build cache for shipped CLI binaries
 - planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
 - phase-0006 done: divergence-ledger entries `M-32` to `M-42`, DOX contracts updated for phases 1-5, full verification suite passes
+- Gate D review found raw `user:pass@` logged at DEBUG level in `src/http/tunnel.rs:43-47`; added planner remediation phase-0007
