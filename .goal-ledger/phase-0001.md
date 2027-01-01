@@ -1,6 +1,6 @@
 # phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: none
 - Goal: Reject malformed SOCKS4a/5 domain bytes and ports at parse time and defensively inside HTTP CONNECT upstream dialing so raw framing cannot suffer request/header injection or credential smuggling.
@@ -17,7 +17,7 @@
 - Out: `src/http/`, `src/mitm/`, `src/router/`, `src/import/`, `src/logging.rs`, `Cargo.toml`, `docs/`
 
 ## Sub-tasks
-1. [todo] Add a shared target-host/port validator (`validate_target_host` / `validate_socks_domain` in `src/upstream/mod.rs` or `src/socks/mod.rs` accessible to both) that rejects empty hosts, `port == 0`, ASCII control characters (`<= 0x1F` and `0x7F`, including `\r`, `\n`, `\0`), any whitespace, `/`, `@`, `?`, `#`, `\`, and malformed brackets/colons (colons permitted only when the bare host parses as `std::net::Ipv6Addr`) — done when: helper compiles cleanly with `--no-default-features` and default features.
+1. [ongoing] Add a shared target-host/port validator (`validate_target_host` / `validate_socks_domain` in `src/upstream/mod.rs` or `src/socks/mod.rs` accessible to both) that rejects empty hosts, `port == 0`, ASCII control characters (`<= 0x1F` and `0x7F`, including `\r`, `\n`, `\0`), any whitespace, `/`, `@`, `?`, `#`, `\`, and malformed brackets/colons (colons permitted only when the bare host parses as `std::net::Ipv6Addr`) — done when: helper compiles cleanly with `--no-default-features` and default features.
 2. [todo] Enforce the domain and non-zero port checks in `src/socks/v5.rs` (`read_request`, lines 80-110, returning `RequestError::BadDomain` for bad domain or invalid port/address) and `src/socks/v4.rs` (`read_request`, lines 70-100, rejecting bad SOCKS4a domains and `port == 0`) — done when: unit tests in `v4.rs` and `v5.rs` verify rejection of `\r\n`, spaces, `\0`, `/`, `@`, `?`, `#`, unparsed `:`, and `port == 0` while valid domains/IPv6/IPv4 continue to parse.
 3. [todo] Enforce the same validation defensively inside `HttpConnectDialer::connect` and `connect_tunnel` in `src/upstream/http.rs` (returning `io::Error::new(io::ErrorKind::InvalidInput, ...)` before writing any bytes to the upstream stream) — done when: unit tests in `src/upstream/http.rs` prove `HttpConnectDialer::connect` and `connect_tunnel` refuse CRLF/whitespace/control/port-0 targets without sending a request.
 4. [todo] Run phase verification and confirm zero warnings under default, `--no-default-features`, and `--all-features` — done when: every command in `## Verify` exits 0.

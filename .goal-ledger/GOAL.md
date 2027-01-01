@@ -24,7 +24,7 @@
 - Work upstream at start: none
 
 ## Phases
-- [todo] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
+- [ongoing] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
 - [todo] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [todo] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [todo] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
@@ -32,9 +32,9 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0001 delegated
+- Current position: phase-0001 executing
 - Next role: executor
-- Next action: execute phase-0001
+- Next action: finish phase-0001
 - Last verified evidence: goal-ledger(approve) committed on goal/20270101-engine-zero-ux-security
 - Blockers: none
 
