@@ -1,6 +1,6 @@
 # phase-0007 — Strip userinfo from refused CONNECT debug log (Gate D remediation)
 
-- Status: ongoing
+- Status: done
 - Owner: planner
 - Depends on: phase-0006
 - Goal: Ensure refused `CONNECT` requests never emit `user:pass@` userinfo in `DEBUG` diagnostic logs (`src/http/tunnel.rs:43-47`), satisfying the root `DOX.md` "Credentials stay secret" contract.
@@ -16,8 +16,8 @@
 - Out: `src/socks/`, `src/upstream/`, `src/mitm/`, `src/router/`, `Cargo.toml`, `.github/`
 
 ## Sub-tasks
-1. [ongoing] Replace raw `{authority:?}` in `src/http/tunnel.rs:43-47` with `crate::logging::strip_userinfo(&authority)` and add a unit test confirming a refused `CONNECT user:pass@host:443` never writes `user:pass` to diagnostic logs — done when: `cargo test --locked -- http::tunnel::` passes with the new test.
-2. [todo] Mention the refused-`CONNECT` debug-log scrub in `M-41` of `docs/DIVERGENCE-LEDGER.md` and run the full CI verification suite — done when: every command in `## Verify` exits 0.
+1. [done] Replace raw `{authority:?}` in `src/http/tunnel.rs:43-47` with `crate::logging::strip_userinfo(&authority)` and add a unit test confirming a refused `CONNECT user:pass@host:443` never writes `user:pass` to diagnostic logs — done when: `cargo test --locked -- http::tunnel::` passes with the new test.
+2. [done] Mention the refused-`CONNECT` debug-log scrub in `M-41` of `docs/DIVERGENCE-LEDGER.md` and run the full CI verification suite — done when: every command in `## Verify` exits 0.
 
 ## Verify
 ```sh
@@ -38,6 +38,8 @@ python3 scripts/check-pure-rust-crypto.py
 ## Log
 - (append-only, one line per event)
 - added by planner during Gate D review to remediate credential leak in `src/http/tunnel.rs:43-47`
+- sub-tasks 1-2 done: scrubbed refused `CONNECT` debug log with `strip_userinfo`, added `refused_connect_debug_log_strips_userinfo`, updated `M-41`, and re-ran full CI verification matrix
 
 ## Evidence
 - (append-only: command → observed result)
+- full CI verification (`cargo fmt --check`, clippy default/`--no-default-features`/`--all-features`, `cargo test` default 279+26 / `--no-default-features` 265+25 / `--all-features` 336+31, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked`, `check-pure-rust-crypto.py` `PURE_RUST_CRYPTO_OK`) → exit 0 (`GATE_D_FULL_VERIFY_OK`)

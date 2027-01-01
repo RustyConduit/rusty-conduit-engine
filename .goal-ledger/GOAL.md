@@ -4,9 +4,9 @@
 - Goal ID: 20270101-engine-zero-ux-security
 - Outcome: Patch all verified zero-UX-impact security vulnerabilities and hardening gaps in `rusty-conduit-engine` (F-14, F-15, F-21, F-22, F-07, F-25, F-26, F-28, F-29, F-30, F-08) with regression tests and updated documentation.
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
-- Goal status: executing
+- Goal status: awaiting-acceptance
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0006
+- Last completed phase: phase-0007
 
 ## Execution
 - Execution mode: delegated
@@ -30,20 +30,20 @@
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [done] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [done] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
-- [ongoing] phase-0007 — Strip userinfo from refused CONNECT debug log (Gate D remediation)
+- [done] phase-0007 — Strip userinfo from refused CONNECT debug log (Gate D remediation)
 
 ## Handoff
-- Current position: phase-0007 ongoing (planner remediation from Gate D review)
+- Current position: awaiting-acceptance (Gate D passed)
 - Next role: planner
-- Next action: fix src/http/tunnel.rs debug log userinfo leak and re-run Gate D
-- Last verified evidence: Gate D full verification passed (366 tests --all-features, PURE_RUST_CRYPTO_OK); 1 finding in src/http/tunnel.rs:43-47
+- Next action: await user acceptance and optional squash choice
+- Last verified evidence: Gate D full CI matrix passed (336 unit + 31 integration --all-features, 279+26 default, 265+25 --no-default-features, rustdoc -D warnings, PURE_RUST_CRYPTO_OK)
 - Blockers: none
 
 ## Review
-- Reviewed by: none
-- Verification result: none
-- Diff reviewed: none
-- Findings: none
+- Reviewed by: Antigravity (Gemini Neon High, planner)
+- Verification result: PASS — all 9 CI verification commands exit 0 (336 unit + 31 integration --all-features, 279+26 default, 265+25 --no-default-features, rustdoc -D warnings, PURE_RUST_CRYPTO_OK)
+- Diff reviewed: cb856d178f1ce2fed88f91a29e070591258d8852..HEAD (all 40 changed files reviewed in full; zero scope drift)
+- Findings: none (Gate D finding in src/http/tunnel.rs:43-47 remediated in phase-0007)
 
 ## Log
 - created ledger with 6 phases
@@ -61,3 +61,4 @@
 - planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
 - phase-0006 done: divergence-ledger entries `M-32` to `M-42`, DOX contracts updated for phases 1-5, full verification suite passes
 - Gate D review found raw `user:pass@` logged at DEBUG level in `src/http/tunnel.rs:43-47`; added planner remediation phase-0007
+- phase-0007 done; Gate D re-verified clean across full CI matrix; transitioned to awaiting-acceptance
