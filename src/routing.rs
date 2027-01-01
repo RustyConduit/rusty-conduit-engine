@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 use crate::blocklist::BlocklistPolicy;
 use crate::filter::AccessDenied;
 use crate::filter::HostFilter;
-use crate::net::KeepaliveSettings;
+use crate::net::{KeepaliveSettings, SelfLoopGuard};
 use crate::router::{RouteDecision, RouteRequest, Router, RouterError};
 use crate::upstream::{
     DialerOptions, HttpConnectDialer, ProfileRegistry, TlsOptions, UpstreamError,
@@ -477,7 +477,8 @@ pub struct RoutingInput {
     pub blocklists: Option<BlocklistPolicy>,
     /// Whether HTTPS MITM inspection is enabled (affects URL-rule notices only).
     pub mitm_enabled: bool,
-    /// Active `(bind, port)` listener addresses, used for self-loop detection.
+    /// Active `(bind, port)` listener addresses, used for self-loop detection: no proxy profile
+    /// may point at one, and `direct` dials to one are refused.
     pub listeners: Vec<SocketAddr>,
     /// TCP keepalive for upstream sockets (`None` = disabled).
     pub keepalive: Option<KeepaliveSettings>,
@@ -1189,6 +1190,14 @@ impl RoutingState {
         Self::from_router(router, input, opts)
     }
 
+    /// The guard that keeps `direct` dials off the proxy's own listeners: always set for a state
+    /// built by [`Self::from_input`] or [`Self::from_router`], which cover
+    /// [`RoutingInput::listeners`] from the start. Register listeners with ephemeral ports in it
+    /// ([`Server::register_self_loop_guard`](crate::server::Server::register_self_loop_guard)).
+    pub fn self_loop_guard(&self) -> Option<&Arc<SelfLoopGuard>> {
+        self.registry.self_loop_guard()
+    }
+
     /// Build the state around an already compiled `router` (for example from
     /// [`RoutingInput::compile`]): the same registry, forward proxies, timeout, keepalive,
     /// and filter as [`Self::from_input`], without compiling the rules again.
@@ -1197,7 +1206,11 @@ impl RoutingState {
         input: &RoutingInput,
         opts: DialerOptions,
     ) -> Result<Self, RoutingSetupError> {
+        // The snapshot's own listeners stay out of a guard shared with other snapshots: a
+        // rejected or later configuration must not leave its addresses behind.
+        let guard = opts.self_loop_guard.as_deref().cloned().unwrap_or_default();
         let opts = DialerOptions {
+            self_loop_guard: Some(Arc::new(guard.with_own(&input.listeners))),
             keepalive: input.keepalive,
             filter: opts.filter.or_else(|| input.filter.clone().map(Arc::new)),
             ..opts

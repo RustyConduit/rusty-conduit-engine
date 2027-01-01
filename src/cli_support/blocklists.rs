@@ -5,8 +5,11 @@
 //! [`BlocklistFiles::refresh`] compares each file's modification time and length with what it
 //! saw last, instead of using a file watcher.
 //!
-//! A bad file never stops the proxy. It is logged once per change of its state; until it is
-//! usable, its list blocks nothing, or keeps the entries of its last good version.
+//! At startup, [`BlocklistFiles::load_strict`] fails when any file is bad, so a mistyped path does
+//! not quietly block nothing. [`BlocklistFiles::load`] starts anyway, for setups where the files
+//! arrive later. Once running, a bad file never stops the proxy. It is logged once per change of
+//! its state; until it is usable, its list blocks nothing, or keeps the entries of its last good
+//! version.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -54,6 +57,18 @@ impl Problem {
     }
 }
 
+/// Why [`BlocklistFiles::load_strict`] refused to start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BlocklistLoadError {
+    #[error(transparent)]
+    Lists(#[from] BlocklistError),
+    /// One message per file that is missing, unreadable, not a regular file, too large, or
+    /// without a usable entry.
+    #[error("{}", .0.join("; "))]
+    Files(Vec<String>),
+}
+
 /// How a file was found at the last look; `stamp` is `None` when it was not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Seen {
@@ -88,15 +103,78 @@ impl fmt::Debug for BlocklistFiles {
 }
 
 impl BlocklistFiles {
-    /// Read every file. Problems with single files are logged, not returned. Blocking.
-    pub fn load(paths: &[PathBuf], logger: &Logger) -> Result<Arc<Self>, BlocklistError> {
-        let files = Self {
+    fn empty(paths: &[PathBuf]) -> Result<Self, BlocklistError> {
+        Ok(Self {
             lists: Arc::new(Blocklists::new(list_names(paths))?),
             paths: paths.to_vec(),
             states: Mutex::new(vec![FileState::default(); paths.len()]),
-        };
+        })
+    }
+
+    /// Read every file. Problems with single files are logged, not returned. Blocking.
+    ///
+    /// This fails open: a list whose file cannot be used blocks nothing. Prefer
+    /// [`Self::load_strict`] unless the files are expected to arrive later, and then see
+    /// [`Self::all_loaded`] before treating `allow` rules as exceptions.
+    pub fn load(paths: &[PathBuf], logger: &Logger) -> Result<Arc<Self>, BlocklistError> {
+        let files = Self::empty(paths)?;
         files.refresh(logger);
         Ok(Arc::new(files))
+    }
+
+    /// Read every file, and fail if any of them is missing, unreadable, not a regular file,
+    /// larger than [`MAX_FILE_SIZE`], or without a usable entry. Blocking.
+    ///
+    /// The error names every bad file. Later changes are handled as after [`Self::load`]: a file
+    /// that goes bad keeps its last good entries.
+    pub fn load_strict(
+        paths: &[PathBuf],
+        logger: &Logger,
+    ) -> Result<Arc<Self>, BlocklistLoadError> {
+        let files = Self::empty(paths)?;
+        let (mut states, mut changes) = (Vec::new(), Vec::new());
+        let (mut loads, mut problems) = (Vec::new(), Vec::new());
+        for (list, (path, name)) in paths.iter().zip(files.lists.names()).enumerate() {
+            let read = stamp(path)
+                .and_then(|stamp| read_list(&files.lists, path, stamp).map(|list| (stamp, list)));
+            match read {
+                Ok((stamp, parsed)) => {
+                    loads.push((name.as_str(), parsed.stats()));
+                    changes.push((list, Some(parsed)));
+                    states.push(FileState {
+                        seen: Some(Seen {
+                            stamp: Some(stamp),
+                            problem: None,
+                        }),
+                        loaded: true,
+                    });
+                }
+                Err(problem) => {
+                    problems.push(format!("blocklist {name}: {}", problem.describe(path)));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(BlocklistLoadError::Files(problems));
+        }
+        files.lists.update(changes);
+        log_loads(&loads, logger);
+        *files.states.lock().unwrap_or_else(PoisonError::into_inner) = states;
+        Ok(Arc::new(files))
+    }
+
+    /// Whether there are files and the list of every one of them holds entries.
+    ///
+    /// Only then are `allow` rules safe to treat as exceptions to the blocklists
+    /// ([`HostFilter::from_lists_with_blocklists`]). Otherwise build the filter with
+    /// [`HostFilter::from_lists`], which keeps an allowlist an allowlist: exceptions to lists
+    /// that block nothing would allow everything.
+    ///
+    /// [`HostFilter::from_lists_with_blocklists`]: crate::filter::HostFilter::from_lists_with_blocklists
+    /// [`HostFilter::from_lists`]: crate::filter::HostFilter::from_lists
+    pub fn all_loaded(&self) -> bool {
+        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        !states.is_empty() && states.iter().all(|s| s.loaded)
     }
 
     /// The lists the files fill.
@@ -160,12 +238,7 @@ impl BlocklistFiles {
             return false;
         }
         self.lists.update(changes);
-        for (name, stats) in loads {
-            logger.info(format!(
-                "blocklist {name}: {} names blocked, {} lines skipped",
-                stats.blocked, stats.skipped
-            ));
-        }
+        log_loads(&loads, logger);
         true
     }
 
@@ -190,6 +263,15 @@ impl BlocklistFiles {
                 }
             }
         })
+    }
+}
+
+fn log_loads(loads: &[(&str, ListStats)], logger: &Logger) {
+    for (name, stats) in loads {
+        logger.info(format!(
+            "blocklist {name}: {} names blocked, {} lines skipped",
+            stats.blocked, stats.skipped
+        ));
     }
 }
 
@@ -563,6 +645,112 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn strict_load_fails_on_any_bad_file_and_names_them_all() {
+        let (dir, log) = (TempDir::new(), Log::default());
+        let good = dir.write("good.txt", "a.example.com");
+        let missing = dir.path("missing.txt");
+        let empty = dir.write("empty.txt", "");
+        let comments = dir.write("comments.txt", "# nothing\n");
+        let large = dir.path("large.txt");
+        File::create(&large)
+            .unwrap()
+            .set_len(MAX_FILE_SIZE + 1)
+            .unwrap();
+        let folder = dir.path("folder");
+        fs::create_dir(&folder).unwrap();
+
+        for (bad, why) in [
+            (&missing, "cannot read"),
+            (&empty, "has no usable entries"),
+            (&comments, "has no usable entries"),
+            (&large, "is larger than 128 MiB"),
+            (&folder, "not a regular file"),
+        ] {
+            let paths = [good.clone(), bad.clone()];
+            let err = BlocklistFiles::load_strict(&paths, &log.logger()).unwrap_err();
+            assert_eq!(err, BlocklistLoadError::Files(check_files(&paths)));
+            let message = err.to_string();
+            assert!(message.contains(why), "{message}");
+            assert!(message.contains(&bad.display().to_string()), "{message}");
+            // The lenient load still starts.
+            let files = BlocklistFiles::load(&paths, &Log::default().logger()).unwrap();
+            assert_eq!(blocked_by(&files, "a.example.com"), ["good.txt"]);
+            assert!(!files.all_loaded());
+        }
+        let all = BlocklistFiles::load_strict(&[missing, good, empty], &log.logger());
+        let BlocklistLoadError::Files(problems) = all.unwrap_err() else {
+            panic!("expected file problems");
+        };
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(log.take().is_empty(), "a refused start logs no list state");
+
+        let too_many: Vec<PathBuf> = (0..33).map(|i| format!("{i}.txt").into()).collect();
+        assert_eq!(
+            BlocklistFiles::load_strict(&too_many, &log.logger()).err(),
+            Some(BlocklistLoadError::Lists(BlocklistError::TooMany(33)))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_load_refuses_a_pipe_without_waiting_for_it() {
+        let (dir, log) = (TempDir::new(), Log::default());
+        let pipe = dir.path("pipe");
+        let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let err = BlocklistFiles::load_strict(&[pipe], &log.logger()).unwrap_err();
+        assert!(err.to_string().ends_with("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn strict_load_then_refreshes_like_a_lenient_one() {
+        let (dir, log) = (TempDir::new(), Log::default());
+        let path = dir.write("list.txt", "a.example.com");
+        let files = BlocklistFiles::load_strict(from_ref(&path), &log.logger()).unwrap();
+        assert!(files.all_loaded());
+        assert_eq!(blocked_by(&files, "a.example.com"), ["list.txt"]);
+        assert_eq!(
+            log.take(),
+            ["INFO blocklist list.txt: 1 names blocked, 0 lines skipped"]
+        );
+        assert!(!files.refresh(&log.logger()), "the file did not change");
+        fs::remove_file(&path).unwrap();
+        assert!(!files.refresh(&log.logger()));
+        assert_eq!(log.take().len(), 1);
+        assert_eq!(blocked_by(&files, "a.example.com"), ["list.txt"]);
+        assert!(files.all_loaded(), "the old entries still apply");
+        dir.write("list.txt", "a.example.com\nb.example.com");
+        assert!(files.refresh(&log.logger()));
+        assert_eq!(blocked_by(&files, "b.example.com"), ["list.txt"]);
+    }
+
+    #[test]
+    fn allow_rules_are_exceptions_only_to_lists_that_loaded() {
+        use crate::filter::{FilterRule, HostFilter};
+        let (dir, log) = (TempDir::new(), Log::default());
+        let path = dir.path("late.txt");
+        let files = BlocklistFiles::load(from_ref(&path), &log.logger()).unwrap();
+        let filter = |files: &BlocklistFiles| {
+            let allow: Vec<FilterRule> = vec!["ok.example.com".parse().unwrap()];
+            if files.all_loaded() {
+                HostFilter::from_lists_with_blocklists(allow, Vec::new())
+            } else {
+                HostFilter::from_lists(allow, Vec::new())
+            }
+        };
+        // Nothing loaded: the allowlist must not turn into "allow everything".
+        assert!(matches!(filter(&files), Some(HostFilter::Allow(_))));
+        dir.write("late.txt", "ads.example.com");
+        files.refresh(&log.logger());
+        assert_eq!(filter(&files), None);
+
+        let none = BlocklistFiles::load_strict(&[], &log.logger()).unwrap();
+        assert!(!none.all_loaded());
+        assert!(matches!(filter(&none), Some(HostFilter::Allow(_))));
     }
 
     #[tokio::test]

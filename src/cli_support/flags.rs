@@ -1,7 +1,7 @@
 //! The family-wide command-line flags, declared once for the three CLIs.
 //!
 //! [`shared_cli_flags!`](crate::shared_cli_flags) expands in the calling crate against that
-//! crate's own `clap` (the engine has no `clap` dependency). It defines four `clap::Args`
+//! crate's own `clap` (the engine has no `clap` dependency). It defines five `clap::Args`
 //! structs, one per run of shared flags in the CLIs' `--help` order, so each CLI flattens
 //! them where those runs sit among its own flags and the help output keeps its order:
 //!
@@ -9,7 +9,8 @@
 //! | :--- | :--- |
 //! | `SharedConfigFlag` | `--config` (global) |
 //! | `SharedListenFlags` | `--bind`, `--http-port`, `--socks-port` |
-//! | `SharedConnectionFlags` | `--max-connections`, `--tcp-keepalive`, `--tcp-keepalive-interval`, `--tcp-keepalive-retries`, `--allow`, `--block`, `--block-list` |
+//! | `SharedAuthFlags` | `--auth-user`, `--auth-password`, `--auth-password-file` |
+//! | `SharedConnectionFlags` | `--max-connections`, `--tcp-keepalive`, `--tcp-keepalive-interval`, `--tcp-keepalive-retries`, `--allow`, `--block`, `--block-list`, `--block-private` |
 //! | `SharedMitmLogFlags` | `--mitm-ca-cert` … `--mitm-insecure`, `--socks-block-web`, `--error-page`, `--log-level`, `--log-format`, `--http-access-log`, `--socks-log` |
 //!
 //! Every flag reads the environment variable `<env_prefix><FLAG>` (upper case, `-` → `_`).
@@ -26,8 +27,8 @@ pub fn parse_duration(value: &str) -> Result<Duration, humantime::DurationError>
 ///
 /// `env_prefix` is the CLI's environment-variable prefix, for example `"RUSTY_CONDUIT_"`.
 /// Add `reverse_proxy = true` for a CLI with a reverse proxy (`rusty-conduit-ssh`): the
-/// `--tcp-keepalive`, `--allow`, `--block`, and `--block-list` help texts then name the forward
-/// proxy.
+/// `--tcp-keepalive`, `--allow`, `--block`, `--block-list`, and `--block-private` help texts then
+/// name the forward proxy.
 ///
 /// The calling crate must depend on `clap` 4 with the `derive` and `env` features.
 ///
@@ -51,7 +52,8 @@ macro_rules! shared_cli_flags {
             "Idle time before TCP keepalive probes start on client and upstream sockets, 0 = disabled [default: 60s]",
             "Allowlist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist",
             "Blocklist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions",
-            "Blocklist file: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"
+            "Blocklist file: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions",
+            "Block private, loopback, link-local, and CGNAT networks. Same as adding them to --block, so --allow then only lists exceptions"
         );
     };
     (env_prefix = $prefix:literal, reverse_proxy = true $(,)?) => {
@@ -60,10 +62,11 @@ macro_rules! shared_cli_flags {
             "Idle time before TCP keepalive probes start on forward and reverse client and upstream sockets, 0 = disabled [default: 60s]",
             "Allowlist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist",
             "Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions",
-            "Blocklist file for the forward proxy: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"
+            "Blocklist file for the forward proxy: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions",
+            "Block private, loopback, link-local, and CGNAT networks for the forward proxy. Same as adding them to --block, so --allow then only lists exceptions"
         );
     };
-    (@emit $prefix:literal, $keepalive_help:literal, $allow_help:literal, $block_help:literal, $block_list_help:literal) => {
+    (@emit $prefix:literal, $keepalive_help:literal, $allow_help:literal, $block_help:literal, $block_list_help:literal, $block_private_help:literal) => {
         /// `--config` (see `rusty_conduit_engine::shared_cli_flags!`).
         #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedConfigFlag {
@@ -105,8 +108,54 @@ macro_rules! shared_cli_flags {
             pub socks_port: Option<u16>,
         }
 
-        /// `--max-connections`, the TCP keepalive flags, `--allow`, `--block`, `--block-list` (see
-        /// `rusty_conduit_engine::shared_cli_flags!`).
+        /// `--auth-user`, `--auth-password`, `--auth-password-file` (see
+        /// `rusty_conduit_engine::shared_cli_flags!`). `Debug` redacts the password.
+        #[derive(::std::clone::Clone, ::std::default::Default, ::clap::Args)]
+        pub struct SharedAuthFlags {
+            #[arg(
+                long,
+                value_name = "NAME",
+                env = concat!($prefix, "AUTH_USER"),
+                help = "Username clients must present (HTTP Basic or SOCKS5; SOCKS4 is then refused). Needs a password [default: no authentication]"
+            )]
+            pub auth_user: Option<::std::string::String>,
+
+            #[arg(
+                long,
+                value_name = "STR",
+                env = concat!($prefix, "AUTH_PASSWORD"),
+                hide_env_values = true,
+                help = "Password clients must present (prefer the env var or a password file)"
+            )]
+            pub auth_password: Option<::std::string::String>,
+
+            #[arg(
+                long,
+                value_name = "PATH",
+                env = concat!($prefix, "AUTH_PASSWORD_FILE"),
+                help = "File containing the password clients must present (trailing newline is trimmed)"
+            )]
+            pub auth_password_file: Option<::std::path::PathBuf>,
+        }
+
+        impl ::std::fmt::Debug for SharedAuthFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.debug_struct("SharedAuthFlags")
+                    .field("auth_user", &self.auth_user)
+                    .field(
+                        "auth_password",
+                        &self.auth_password.as_ref().map(|_| "<redacted>"),
+                    )
+                    .field("auth_password_file", &self.auth_password_file)
+                    .finish()
+            }
+        }
+
+        /// `--max-connections`, the TCP keepalive flags, `--allow`, `--block`, `--block-list`,
+        /// `--block-private` (see `rusty_conduit_engine::shared_cli_flags!`).
+        ///
+        /// For `--block-private`, add `rusty_conduit_engine::filter::private_network_rules` to
+        /// the `--block` rules.
         #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedConnectionFlags {
             #[arg(
@@ -169,6 +218,15 @@ macro_rules! shared_cli_flags {
                 help = $block_list_help
             )]
             pub block_list: Vec<::std::path::PathBuf>,
+
+            #[arg(
+                long,
+                env = concat!($prefix, "BLOCK_PRIVATE"),
+                action = ::clap::ArgAction::SetTrue,
+                value_parser = ::clap::builder::BoolishValueParser::new(),
+                help = $block_private_help
+            )]
+            pub block_private: bool,
         }
 
         /// The MITM, error-page, and logging flags (see

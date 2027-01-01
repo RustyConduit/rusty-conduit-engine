@@ -34,11 +34,12 @@ use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::auth::InboundAuth;
 use crate::http::mitm_tunnel::MitmInterceptor;
 use crate::http::{ErrorPageTemplate, HttpProxy};
 use crate::logging::{log_debug, log_verbose, AccessLogger, Logger};
 use crate::mux::{self, DetectedProtocol, DEFAULT_SNIFF_TIMEOUT};
-use crate::net::KeepaliveSettings;
+use crate::net::{KeepaliveSettings, SelfLoopGuard};
 use crate::socks::web_guard::WebGuard;
 use crate::socks::SocksProxy;
 
@@ -198,6 +199,14 @@ impl EngineHandlers {
     /// Enable HTTPS interception on the HTTP engine.
     pub fn with_mitm(mut self, interceptor: Arc<MitmInterceptor>) -> Self {
         self.http = self.http.with_mitm(interceptor);
+        self
+    }
+
+    /// Require `auth` from every HTTP and SOCKS5 client and refuse SOCKS4/4a, which has no
+    /// password (`None`, the default, serves anyone).
+    pub fn with_auth(mut self, auth: Option<InboundAuth>) -> Self {
+        self.http = self.http.with_auth(auth.clone());
+        self.socks = self.socks.with_auth(auth);
         self
     }
 
@@ -505,6 +514,13 @@ impl Server {
     /// Bound listeners as `(role, address)` pairs.
     pub fn listeners(&self) -> Vec<(ListenerRole, SocketAddr)> {
         self.listeners.iter().map(|(r, a, _)| (*r, *a)).collect()
+    }
+
+    /// Add the bound listeners, with the ports the OS assigned, to `guard`, so that the `direct`
+    /// dialers built with it refuse to connect back to this server. Call it before
+    /// [`Self::run`].
+    pub fn register_self_loop_guard(&self, guard: &SelfLoopGuard) {
+        guard.register(self.listeners.iter().map(|(_, addr, _)| *addr));
     }
 
     /// Token that triggers graceful shutdown when cancelled.

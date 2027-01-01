@@ -1,11 +1,12 @@
 //! SOCKS4/4a/5 server engine wired to the Auto Switch [`Router`](crate::router::Router).
 //!
-//! Only TCP `CONNECT` is supported (IPv4, IPv6, and domain targets); there is no inbound
-//! authentication in v1. Every request is routed with `inbound = socks`, no scheme, and no
-//! URL (SOCKS never sees one), then dialed through the decision's failover chain from the
-//! [`ProfileRegistry`](crate::upstream::ProfileRegistry) — so a SOCKS client can be routed to
-//! `direct`, `block`, or an `http` / `https` / `socks5` / `socks4a` upstream proxy.
-//! Hostnames routed to a proxy are forwarded unresolved (no local DNS lookup).
+//! Only TCP `CONNECT` is supported (IPv4, IPv6, and domain targets). With inbound
+//! authentication set ([`SocksProxy::with_auth`]), SOCKS5 clients must use RFC 1929
+//! username/password and SOCKS4/4a clients are refused. Every request is routed with `inbound
+//! = socks`, no scheme, and no URL (SOCKS never sees one), then dialed through the decision's
+//! failover chain from the [`ProfileRegistry`](crate::upstream::ProfileRegistry) — so a SOCKS
+//! client can be routed to `direct`, `block`, or an `http` / `https` / `socks5` / `socks4a`
+//! upstream proxy. Hostnames routed to a proxy are forwarded unresolved (no local DNS lookup).
 //!
 //! A `block` route or a global filter denial is answered with SOCKS5 reply `0x02`
 //! (connection not allowed by ruleset) or SOCKS4 reply `0x5B`. Every session emits one
@@ -39,6 +40,7 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::InboundAuth;
 use crate::http::tunnel::CountingStream;
 use crate::logging::{log_debug, AccessLogger, Logger, SocksLogRecord};
 use crate::mux::{self, DetectedProtocol};
@@ -190,6 +192,8 @@ pub struct SocksProxy {
     pub(crate) resolver: Arc<dyn RouteResolver>,
     pub(crate) handshake_timeout: Duration,
     pub(crate) guard: Option<Arc<dyn RelayGuard>>,
+    /// Credentials clients must present (`None` = no authentication).
+    pub(crate) auth: Option<InboundAuth>,
 }
 
 impl fmt::Debug for SocksProxy {
@@ -198,6 +202,7 @@ impl fmt::Debug for SocksProxy {
             .field("routing", &*self.resolver.state())
             .field("handshake_timeout", &self.handshake_timeout)
             .field("guard", &self.guard.is_some())
+            .field("auth", &self.auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -220,6 +225,7 @@ impl SocksProxy {
             resolver,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             guard: None,
+            auth: None,
         }
     }
 
@@ -227,6 +233,18 @@ impl SocksProxy {
     pub fn with_guard(mut self, guard: Arc<dyn RelayGuard>) -> Self {
         self.guard = Some(guard);
         self
+    }
+
+    /// Require `auth` from SOCKS5 clients and refuse SOCKS4/4a, which has no password (`None`,
+    /// the default, serves anyone).
+    pub fn with_auth(mut self, auth: Option<InboundAuth>) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Whether clients must authenticate.
+    pub fn auth_enabled(&self) -> bool {
+        self.auth.is_some()
     }
 
     /// Whether a relay guard is installed.

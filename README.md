@@ -11,7 +11,8 @@
 > [!IMPORTANT]
 > **For development, testing, labs, and homelabs.** These tools are well tested and built
 > with care, but nothing here is promised to be production-ready, and the proxies have **no
-> inbound authentication**. Keep them on loopback or a private network you control.
+> inbound authentication by default**. Keep them on loopback or a private network you control,
+> also with the optional username and password set: clients send those in clear text.
 
 ---
 
@@ -24,6 +25,7 @@
 - **One shared engine across the family:** HTTP/1.1 & HTTP/2 forwarding, HTTPS `CONNECT`, SOCKS4/4a/5, and single-port first-byte protocol multiplexing live in one library crate (`rusty_conduit_engine`), so fixes and features land once for every product.
 - **Lock-free hot-reload routing & failover:** Compile ordered rules, failover chains, and live per-profile / per-rule traffic counters into immutable `RoutingState` snapshots swapped atomically via `arc-swap`.
 - **Fast shared blocklists:** Merge domain lists, hosts files, and AdGuard DNS filters into a single deduplicated table (~2M domains in ~25 MB RAM, ~0.1 µs per lookup) shared across multiple running proxies and reloaded without dropping connections.
+- **Opt-in guards for shared listeners:** Require a username and password from HTTP and SOCKS5 clients (`InboundAuth`), and block private networks with one preset (`private_network_rules`). Dials back to the proxy's own listeners are always refused (`SelfLoopGuard`).
 - **Extensible for embedders:** Plug in custom upstream transports (such as SSH channels) as API-only `external` dialers, override decisions with `RouteResolver`, and subscribe to structured `AccessRecord` telemetry.
 - **Pure-Rust TLS & crypto:** Built strictly on `rustls` + `ring`, `rcgen`, `x509-parser`, and `p12-keystore`. OpenSSL (`openssl-sys`) and `aws-lc-sys` are forbidden and blocked in CI.
 - **No CLI bloat by default:** Keeps argument parsing, config files, and file watchers out of the core crate (`cli-support`, `import`, and `test-support` are opt-in features).
@@ -43,13 +45,13 @@ Pin to a release tag in `Cargo.toml` (all RustyConduit products pin to the same 
 
 ```toml
 [dependencies]
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.9.1" }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.10.0" }
 ```
 
 Disable regex rule matching if you want a smaller footprint (`exact`, `cidr`, `port`, `weekday`, `time`, and `bypass` rules keep working):
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.9.1", default-features = false }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.10.0", default-features = false }
 ```
 
 ## Documentation

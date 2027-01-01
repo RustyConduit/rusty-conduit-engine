@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -41,7 +41,7 @@ use tokio_rustls::client::TlsStream;
 
 use crate::filter::HostFilter;
 use crate::logging::{log_debug, Logger};
-use crate::net::{KeepaliveSettings, PrefixedStream};
+use crate::net::{KeepaliveSettings, PrefixedStream, SelfLoopGuard};
 use crate::router::ResolvedTarget;
 use crate::routing::{ProfileConfig, ProfileType, RoutingError, RoutingInput};
 
@@ -353,13 +353,31 @@ pub(crate) fn host_port(host: &str, port: u16) -> String {
     }
 }
 
+/// Whether `host` is an IPv4 address in a form other than four plain decimal octets: short
+/// (`127.1`), one integer (`2130706433`), octal or zero-padded (`0177.0.0.1`), hexadecimal
+/// (`0x7f.0.0.1`), or with a trailing dot.
+///
+/// The filter, the rules, and the self-loop guard see such a host as a name, while the OS
+/// resolver or a proxy further on may still connect to the address. No public DNS name is lost:
+/// a top-level domain is never a number.
+pub(crate) fn is_non_canonical_ipv4(host: &str) -> bool {
+    let number = |label: &str| match label.strip_prefix("0x").or(label.strip_prefix("0X")) {
+        // Some resolvers read a bare `0x` as 0.
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()),
+    };
+    // `Ipv4Addr` accepts only four decimal octets without leading zeros.
+    host.trim_end_matches('.').split('.').all(number) && host.parse::<Ipv4Addr>().is_err()
+}
+
 /// Check a target host before it is routed or written into a proxy request.
 ///
 /// Accepts DNS names (underscores, trailing dots, and non-ASCII labels included) and IP
 /// literals. Rejects anything that could change the meaning of a raw `CONNECT` request:
 /// empty hosts, ASCII control characters, whitespace, `/`, `\\`, `@`, `?`, `#`, and
-/// brackets or colons that are not part of an IPv6 literal. The error never quotes the
-/// host, so it is safe to log.
+/// brackets or colons that are not part of an IPv6 literal. Also rejects an IPv4 address not
+/// written as four plain decimal octets ([`is_non_canonical_ipv4`]). The error never quotes
+/// the host, so it is safe to log.
 pub(crate) fn validate_target_host(host: &str) -> Result<(), &'static str> {
     let bare = strip_brackets(host);
     if bare.is_empty() {
@@ -379,6 +397,9 @@ pub(crate) fn validate_target_host(host: &str) -> Result<(), &'static str> {
     };
     if bare.chars().any(invalid) {
         return Err("target host contains a forbidden character");
+    }
+    if is_non_canonical_ipv4(bare) {
+        return Err("target host is an IPv4 address in a non-canonical form");
     }
     Ok(())
 }
@@ -427,6 +448,11 @@ pub struct DialerOptions {
     /// Caller-supplied dialers for `external` profiles, keyed by profile name (API-only;
     /// see [`ProfileType::External`]).
     pub external: ProfileRegistry,
+    /// The proxy's own listeners, which `direct` dials refuse to connect to.
+    /// [`RoutingState::from_input`](crate::routing::RoutingState::from_input) adds
+    /// `RoutingInput::listeners` for its own snapshot, with or without a guard here. Set one to
+    /// register listeners later (ephemeral ports), and pass the same one on every reload.
+    pub self_loop_guard: Option<Arc<SelfLoopGuard>>,
 }
 
 impl DialerOptions {
@@ -470,6 +496,9 @@ pub fn dialer_for_profile(
             let mut d = DirectDialer::new().with_tcp_keepalive(opts.keepalive);
             if let Some(f) = &opts.filter {
                 d = d.with_filter(f.clone());
+            }
+            if let Some(g) = &opts.self_loop_guard {
+                d = d.with_self_loop_guard(g.clone());
             }
             Arc::new(d)
         }
@@ -574,6 +603,8 @@ pub struct ProfileRegistry {
     dialers: BTreeMap<String, Arc<dyn UpstreamDialer>>,
     health: BTreeMap<String, Arc<AtomicU64>>,
     cooldown: Arc<CooldownState>,
+    /// The guard the `direct` dialers were built with.
+    self_loop_guard: Option<Arc<SelfLoopGuard>>,
 }
 
 impl Default for ProfileRegistry {
@@ -582,6 +613,7 @@ impl Default for ProfileRegistry {
             dialers: BTreeMap::new(),
             health: BTreeMap::new(),
             cooldown: Arc::new(CooldownState::new(DEFAULT_FAILOVER_COOLDOWN)),
+            self_loop_guard: None,
         }
     }
 }
@@ -600,7 +632,10 @@ impl ProfileRegistry {
         profiles: &BTreeMap<String, ProfileConfig>,
         opts: &DialerOptions,
     ) -> Result<Self, UpstreamError> {
-        let mut reg = Self::default();
+        let mut reg = Self {
+            self_loop_guard: opts.self_loop_guard.clone(),
+            ..Self::default()
+        };
         for (name, profile) in profiles {
             if let Some(d) = dialer_for_profile(name, profile, opts)? {
                 reg.insert(name.clone(), d);
@@ -619,6 +654,12 @@ impl ProfileRegistry {
             *mark = Arc::new(AtomicU64::new(0));
         }
         self
+    }
+
+    /// The guard that `direct` dialers built by [`Self::from_profiles`] check
+    /// ([`DialerOptions::self_loop_guard`]).
+    pub fn self_loop_guard(&self) -> Option<&Arc<SelfLoopGuard>> {
+        self.self_loop_guard.as_ref()
     }
 
     /// The passive failover cooldown applied by chains built from this registry.
@@ -930,6 +971,52 @@ pub(crate) const BAD_TARGET_HOSTS: &[&str] = &[
     "[::1\r\n]",
 ];
 
+/// IPv4 addresses no parser may accept, because they are not four plain decimal octets.
+#[cfg(test)]
+pub(crate) const NON_CANONICAL_IPV4: &[&str] = &[
+    "127.1",
+    "10.1.2",
+    "0",
+    "2130706433",
+    "0177.0.0.1",
+    "127.0.0.01",
+    "00.0.0.0",
+    "017700000001",
+    "0x7f.0.0.1",
+    "0X7F.0.0.1",
+    "127.0.0.0x1",
+    "0x7f000001",
+    "0x7F.1",
+    "0x",
+    "08.0.0.1",
+    "256.0.0.1",
+    "1.2.3.4.5",
+    "99999999999",
+    "127.0.0.1.",
+    "127.1.",
+];
+
+/// Hosts that [`NON_CANONICAL_IPV4`] must not take along.
+#[cfg(test)]
+pub(crate) const CANONICAL_HOSTS: &[&str] = &[
+    "127.0.0.1",
+    "0.0.0.0",
+    "255.255.255.255",
+    "[::1]",
+    "[::ffff:127.0.0.1]",
+    "example.com",
+    "01.example.com",
+    "1.2.3.4.example.com",
+    "4.3.2.1.in-addr.arpa",
+    "0x7f.example",
+    "0xg",
+    "127.0.0.1a",
+    "1-2",
+    "3com.com",
+    "localhost",
+    "example.com.",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,8 +1105,11 @@ mod tests {
             assert_eq!(validate_target(host, 443), Ok(()), "{host:?}");
             assert!(validate_target(host, 0).is_err(), "{host:?}");
         }
-        for host in BAD_TARGET_HOSTS {
+        for host in BAD_TARGET_HOSTS.iter().chain(NON_CANONICAL_IPV4) {
             assert!(validate_target(host, 443).is_err(), "{host:?}");
+        }
+        for host in CANONICAL_HOSTS {
+            assert_eq!(validate_target(host, 443), Ok(()), "{host:?}");
         }
         for c in (0u8..=0x20).chain([0x7f]) {
             let host = format!("a{}b", char::from(c));

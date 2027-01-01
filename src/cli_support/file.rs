@@ -1,20 +1,23 @@
-//! Config-file sections the CLIs share: the `[mitm]` and `[logging]` tables, and their merge
+//! Config-file sections the CLIs share: the `[mitm]`, `[logging]`, and `[auth]` tables, and their merge
 //! with command-line values (command line > file > default).
 //!
 //! The tables reject unknown keys, so a CLI embeds them as named fields
-//! (`mitm: Option<FileMitmConfig>`, `logging: Option<FileLoggingConfig>`) rather than with
+//! (`mitm: Option<FileMitmConfig>`, `auth: Option<FileAuthConfig>`) rather than with
 //! `#[serde(flatten)]`, which cannot be combined with `deny_unknown_fields`. Top-level keys
-//! (keepalive, `allow` / `block`) stay in each CLI. Nothing here reads files: the CLI parses its
-//! TOML and passes the tables in.
+//! (keepalive, `allow` / `block`) stay in each CLI. The CLI parses its TOML and passes the tables
+//! in; the only file read here is the password file, by [`AuthSettings::resolve`].
 
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
+use crate::auth::{InboundAuth, InboundAuthError};
 use crate::logging::{LogFormat, LogLevel};
 use crate::mitm::{DEFAULT_MITM_CERT_CACHE_MAX, DEFAULT_MITM_CERT_TTL};
+use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
 
 /// Notice emitted when a file still uses the deprecated `mitm.cert_cache_max` key.
 pub const DEPRECATED_CERT_CACHE_MAX_NOTICE: &str =
@@ -263,9 +266,295 @@ pub fn merge_logging(
     })
 }
 
+/// `[auth]` table of a CLI config file: the credentials inbound clients must present. At most
+/// one of the three password keys may be set.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileAuthConfig {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// Name of the environment variable that holds the password.
+    pub password_env: Option<String>,
+    /// File that holds the password (one trailing newline is trimmed).
+    pub password_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for FileAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileAuthConfig")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password_env", &self.password_env)
+            .field("password_file", &self.password_file)
+            .finish()
+    }
+}
+
+/// Inbound authentication values from the command line or environment, before the file is
+/// merged.
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AuthCliValues {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub password_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for AuthCliValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthCliValues")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password_file", &self.password_file)
+            .finish()
+    }
+}
+
+/// Merged inbound authentication settings: either nothing is set (no authentication), or a
+/// username and exactly one password source are.
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AuthSettings {
+    pub username: Option<String>,
+    pub password: Option<Zeroizing<String>>,
+    pub password_env: Option<String>,
+    pub password_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for AuthSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSettings")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password_env", &self.password_env)
+            .field("password_file", &self.password_file)
+            .finish()
+    }
+}
+
+/// Inbound authentication settings that cannot be used. The message never contains the
+/// password.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuthConfigError {
+    #[error("inbound authentication has a password but no username")]
+    MissingUsername,
+    #[error("inbound authentication has a username but no password")]
+    MissingPassword,
+    #[error("inbound authentication has more than one password source; set only one")]
+    AmbiguousPassword,
+    #[error("inbound authentication: cannot read the password: {0}")]
+    Unreadable(String),
+    #[error("inbound authentication: {0}")]
+    Invalid(#[from] InboundAuthError),
+}
+
+/// Merge `[auth]` with the command line. The username comes from the command line, else the
+/// file. So does the password, as a whole: a password or password file given on the command
+/// line replaces every password key of the file.
+///
+/// Half a configuration is an error, never "no authentication": a username without a password,
+/// a password without a username, or two password sources on one side.
+pub fn merge_auth(
+    cli: AuthCliValues,
+    file: Option<FileAuthConfig>,
+) -> Result<AuthSettings, AuthConfigError> {
+    let file = file.unwrap_or_default();
+    let from_cli = cli.password.is_some() || cli.password_file.is_some();
+    let (password, password_env, password_file) = if from_cli {
+        (cli.password, None, cli.password_file)
+    } else {
+        (file.password, file.password_env, file.password_file)
+    };
+    let settings = AuthSettings {
+        username: cli.username.or(file.username),
+        password: password.map(Zeroizing::new),
+        password_env,
+        password_file,
+    };
+    let sources = [
+        settings.password.is_some(),
+        settings.password_env.is_some(),
+        settings.password_file.is_some(),
+    ];
+    match (
+        &settings.username,
+        sources.into_iter().filter(|set| *set).count(),
+    ) {
+        (_, 2..) => Err(AuthConfigError::AmbiguousPassword),
+        (Some(_), 0) => Err(AuthConfigError::MissingPassword),
+        (None, 1) => Err(AuthConfigError::MissingUsername),
+        _ => Ok(settings),
+    }
+}
+
+impl AuthSettings {
+    /// Whether clients must authenticate.
+    pub fn enabled(&self) -> bool {
+        self.username.is_some()
+    }
+
+    /// Read the password from its source and build the [`InboundAuth`] for
+    /// [`EngineHandlers::with_auth`](crate::server::EngineHandlers::with_auth) (`None` when
+    /// authentication is off). Blocking.
+    pub fn resolve(&self) -> Result<Option<InboundAuth>, AuthConfigError> {
+        let Some(username) = &self.username else {
+            return Ok(None);
+        };
+        let password = if let Some(password) = &self.password {
+            password.to_string()
+        } else if let Some(var) = &self.password_env {
+            // `VarError` quotes a value that is not Unicode, so it is not passed on.
+            std::env::var(var).map_err(|e| {
+                let why = match e {
+                    std::env::VarError::NotPresent => "is not set",
+                    std::env::VarError::NotUnicode(_) => "is not valid Unicode",
+                };
+                AuthConfigError::Unreadable(format!("environment variable {var} {why}"))
+            })?
+        } else if let Some(path) = &self.password_file {
+            let text = read_text_file(path, MAX_SECRET_FILE_SIZE).map_err(|e| {
+                AuthConfigError::Unreadable(format!("password file {}: {e}", path.display()))
+            })?;
+            trim_newline(&text).to_string()
+        } else {
+            return Err(AuthConfigError::MissingPassword);
+        };
+        Ok(Some(InboundAuth::new(username.as_str(), password)?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auth_file(text: &str) -> FileAuthConfig {
+        toml::from_str(text).unwrap()
+    }
+
+    fn auth_cli(user: Option<&str>, pass: Option<&str>, file: Option<&str>) -> AuthCliValues {
+        AuthCliValues {
+            username: user.map(Into::into),
+            password: pass.map(Into::into),
+            password_file: file.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn auth_is_off_unless_configured() {
+        for file in [None, Some(FileAuthConfig::default())] {
+            let s = merge_auth(AuthCliValues::default(), file).unwrap();
+            assert!(!s.enabled());
+            assert!(s.resolve().unwrap().is_none());
+        }
+        assert!(toml::from_str::<FileAuthConfig>("user = \"x\"").is_err());
+    }
+
+    #[test]
+    fn auth_merges_the_command_line_over_the_file() {
+        let file = || Some(auth_file("username = \"file\"\npassword = \"file-pw\""));
+        let accepts = |cli, user: &str, pass: &str| {
+            let auth = merge_auth(cli, file()).unwrap().resolve().unwrap().unwrap();
+            auth.verify(user.as_bytes(), pass.as_bytes())
+        };
+        assert!(accepts(auth_cli(None, None, None), "file", "file-pw"));
+        assert!(accepts(auth_cli(Some("cli"), None, None), "cli", "file-pw"));
+        assert!(accepts(
+            auth_cli(None, Some("cli-pw"), None),
+            "file",
+            "cli-pw"
+        ));
+        // A command-line source replaces the file's source, of whatever kind.
+        let s = merge_auth(auth_cli(None, None, Some("/run/pw")), file()).unwrap();
+        assert_eq!(s.password_file.as_deref(), Some("/run/pw".as_ref()));
+        assert!(s.password.is_none());
+    }
+
+    #[test]
+    fn half_configured_auth_is_an_error() {
+        let merge = |cli, file: &str| merge_auth(cli, Some(auth_file(file))).unwrap_err();
+        let none = AuthCliValues::default;
+        assert_eq!(
+            merge(none(), "username = \"u\""),
+            AuthConfigError::MissingPassword
+        );
+        for source in [
+            "password = \"p\"",
+            "password_env = \"P\"",
+            "password_file = \"p\"",
+        ] {
+            assert_eq!(merge(none(), source), AuthConfigError::MissingUsername);
+        }
+        assert_eq!(
+            merge(
+                none(),
+                "username = \"u\"\npassword = \"p\"\npassword_env = \"P\""
+            ),
+            AuthConfigError::AmbiguousPassword
+        );
+        assert_eq!(
+            merge(auth_cli(Some("u"), Some("p"), Some("f")), ""),
+            AuthConfigError::AmbiguousPassword
+        );
+    }
+
+    #[test]
+    fn auth_password_sources_resolve() {
+        let dir = std::env::temp_dir().join(format!("auth-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pw");
+        let resolve = |path: &std::path::Path| {
+            let cli = auth_cli(Some("u"), None, path.to_str());
+            merge_auth(cli, None).unwrap().resolve()
+        };
+        std::fs::write(&path, "from-file\r\n").unwrap();
+        assert!(resolve(&path).unwrap().unwrap().verify(b"u", b"from-file"));
+        std::fs::write(&path, "\n").unwrap();
+        assert_eq!(
+            resolve(&path).unwrap_err(),
+            AuthConfigError::Invalid(InboundAuthError::Empty("password"))
+        );
+        for bad in [dir.join("missing"), dir.clone()] {
+            let err = resolve(&bad).unwrap_err();
+            assert!(matches!(err, AuthConfigError::Unreadable(_)), "{err}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+
+        // Cargo sets this one for every test run, so no test has to change the environment.
+        let env = |var: &str| {
+            let file = auth_file(&format!("username = \"u\"\npassword_env = \"{var}\""));
+            merge_auth(AuthCliValues::default(), Some(file))
+                .unwrap()
+                .resolve()
+        };
+        let want = std::env::var("CARGO_PKG_NAME").unwrap();
+        assert!(env("CARGO_PKG_NAME")
+            .unwrap()
+            .unwrap()
+            .verify(b"u", want.as_bytes()));
+        assert_eq!(
+            env("RUSTY_CONDUIT_TEST_NO_SUCH_VARIABLE")
+                .unwrap_err()
+                .to_string(),
+            "inbound authentication: cannot read the password: environment variable \
+             RUSTY_CONDUIT_TEST_NO_SUCH_VARIABLE is not set"
+        );
+    }
+
+    #[test]
+    fn auth_debug_output_redacts_the_password() {
+        let file = auth_file("username = \"u\"\npassword = \"s3cret\"");
+        let cli = auth_cli(Some("u"), Some("s3cret"), None);
+        let merged = merge_auth(cli.clone(), None).unwrap();
+        for debug in [
+            format!("{file:?}"),
+            format!("{cli:?}"),
+            format!("{merged:?}"),
+        ] {
+            assert!(!debug.contains("s3cret"), "{debug}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+        }
+    }
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]

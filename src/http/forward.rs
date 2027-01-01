@@ -32,7 +32,8 @@ use crate::router::{ResolvedTarget, RouteRequest};
 use crate::routing::{resolve_route_async, Inbound};
 use crate::server::RoutingState;
 use crate::upstream::{
-    DialFuture, FailoverDialer, HttpConnectDialer, UpstreamDialer, UpstreamError,
+    is_non_canonical_ipv4, DialFuture, FailoverDialer, HttpConnectDialer, UpstreamDialer,
+    UpstreamError,
 };
 
 /// Fixed hop-by-hop headers removed in both directions (RFC 9110 §7.6.1 plus the legacy
@@ -121,6 +122,9 @@ pub fn parse_target(uri: &Uri) -> Result<ForwardTarget, &'static str> {
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
         .to_string();
+    if is_non_canonical_ipv4(&host) {
+        return Err("IPv4 address in request URI must be four decimal octets");
+    }
     Ok(ForwardTarget {
         host,
         port,
@@ -371,6 +375,18 @@ mod tests {
         );
         assert!(parse_target(&"/relative".parse().unwrap()).is_err());
         assert!(parse_target(&"https://example.com/".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn parse_target_rejects_non_canonical_ipv4() {
+        use crate::upstream::{CANONICAL_HOSTS, NON_CANONICAL_IPV4};
+        let parse = |host: &str| parse_target(&format!("http://{host}:80/").parse().unwrap());
+        for host in NON_CANONICAL_IPV4 {
+            assert!(parse(host).unwrap_err().contains("IPv4"), "{host}");
+        }
+        for host in CANONICAL_HOSTS {
+            assert_eq!(parse(host).unwrap().host, host.trim_matches(['[', ']']));
+        }
     }
 
     #[tokio::test]

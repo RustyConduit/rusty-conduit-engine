@@ -162,6 +162,38 @@ impl FromStr for FilterRule {
     }
 }
 
+/// Loopback, private, link-local, shared (CGNAT), and unspecified networks: destinations a
+/// proxy open to others usually should not reach.
+///
+/// As `block` rules they stop a `direct` dial by IP literal and by every resolved address. On a
+/// route through an upstream proxy only IP literals are seen, because the proxy resolves names.
+pub const PRIVATE_NETWORK_CIDRS: &[&str] = &[
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fe80::/10",
+    "fc00::/7",
+    "100.64.0.0/10",
+    "0.0.0.0/8",
+    "::/128",
+];
+
+/// [`PRIVATE_NETWORK_CIDRS`] as rules, to add to a `block` list.
+///
+/// In [`HostFilter::from_lists`] any `block` rule turns `allow` from an allowlist into a list of
+/// exceptions, so adding these rules to an allowlist opens every public destination. An
+/// allowlist already denies these networks, except where it names them or an allowed name
+/// resolves into them.
+pub fn private_network_rules() -> Vec<FilterRule> {
+    PRIVATE_NETWORK_CIDRS
+        .iter()
+        .map(|cidr| cidr.parse().expect("the built-in networks are valid"))
+        .collect()
+}
+
 /// Destination filter policy.
 ///
 /// - [`HostFilter::Allow`]: default-deny; only matching destinations are allowed.
@@ -196,6 +228,11 @@ impl HostFilter {
 
     /// Like [`Self::from_lists`], for a configuration that also uses blocklists: `allow` then only
     /// holds exceptions, so without `block` rules there is no filter (never an allowlist).
+    ///
+    /// Use it only when the blocklists really hold entries
+    /// (`cli_support::blocklists::BlocklistFiles::load_strict`, or `all_loaded` after `load`).
+    /// With lists that failed to load, an allowlist would become "allow everything"; use
+    /// [`Self::from_lists`] then.
     pub fn from_lists_with_blocklists(
         allow: Vec<FilterRule>,
         block: Vec<FilterRule>,
@@ -443,7 +480,8 @@ pub(crate) fn strip_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-fn canonical_ip(ip: IpAddr) -> IpAddr {
+/// Canonicalize an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) to IPv4.
+pub(crate) fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -517,6 +555,64 @@ pub(crate) fn validate_domain(domain: &str, raw: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_network_rules_block_every_listed_range_and_nothing_else() {
+        let rules = private_network_rules();
+        assert_eq!(rules.len(), 11);
+        let filter = HostFilter::from_lists(Vec::new(), rules).unwrap();
+        // The first and last address of each range, and the neighbors outside it.
+        for blocked in [
+            "127.0.0.0",
+            "127.255.255.255",
+            "::1",
+            "10.0.0.0",
+            "10.255.255.255",
+            "172.16.0.0",
+            "172.31.255.255",
+            "192.168.0.0",
+            "192.168.255.255",
+            "169.254.0.0",
+            "169.254.169.254",
+            "169.254.255.255",
+            "fe80::",
+            "febf:ffff::1",
+            "fc00::",
+            "fdff:ffff::1",
+            "100.64.0.0",
+            "100.127.255.255",
+            "0.0.0.0",
+            "0.255.255.255",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(filter.check_host(blocked).is_err(), "{blocked}");
+        }
+        for open in [
+            "126.255.255.255",
+            "128.0.0.0",
+            "::2",
+            "9.255.255.255",
+            "11.0.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.167.255.255",
+            "192.169.0.0",
+            "169.253.255.255",
+            "169.255.0.0",
+            "fec0::",
+            "fe00::",
+            "fbff::",
+            "100.63.255.255",
+            "100.128.0.0",
+            "1.0.0.0",
+            "2606:4700:4700::1111",
+            "example.com",
+        ] {
+            assert!(filter.check_host(open).is_ok(), "{open}");
+        }
+    }
 
     #[test]
     fn compiled_filter_agrees_with_check_host() {

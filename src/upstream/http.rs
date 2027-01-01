@@ -18,6 +18,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
+use zeroize::Zeroizing;
 
 use super::{
     host_port, strip_brackets, validate_target, with_timeout, DialFuture, UpstreamDialer,
@@ -124,7 +125,7 @@ struct TlsLayer {
 pub struct HttpConnectDialer {
     proxy_host: String,
     proxy_port: u16,
-    authorization: Option<String>,
+    authorization: Option<Zeroizing<String>>,
     keepalive: Option<KeepaliveSettings>,
     tls: Option<TlsLayer>,
 }
@@ -174,11 +175,20 @@ impl HttpConnectDialer {
 
     /// Send `Proxy-Authorization: Basic base64(user:pass)` (`None` disables).
     pub fn with_credentials(mut self, credentials: Option<(String, String)>) -> Self {
-        self.authorization = credentials.map(|(u, p)| {
-            format!(
-                "Basic {}",
-                base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))
-            )
+        self.authorization = credentials.map(|credentials| {
+            let credentials = Zeroizing::new(credentials);
+            let (user, pass) = &*credentials;
+            // Allocated once each: a buffer that grows leaves unwiped copies behind.
+            let mut plain = Zeroizing::new(String::with_capacity(user.len() + pass.len() + 1));
+            plain.push_str(user);
+            plain.push(':');
+            plain.push_str(pass);
+            let scheme = "Basic ";
+            let encoded_len = plain.len().div_ceil(3) * 4;
+            let mut value = Zeroizing::new(String::with_capacity(scheme.len() + encoded_len));
+            value.push_str(scheme);
+            base64::engine::general_purpose::STANDARD.encode_string(plain.as_bytes(), &mut value);
+            value
         });
         self
     }
@@ -197,7 +207,7 @@ impl HttpConnectDialer {
     /// The `Proxy-Authorization` header value, for absolute-form request forwarding.
     /// Secret: never log it.
     pub fn proxy_authorization(&self) -> Option<&str> {
-        self.authorization.as_deref()
+        self.authorization.as_ref().map(|a| a.as_str())
     }
 
     /// Open a connection to the proxy itself (TCP, plus TLS for `https`) without sending
@@ -244,13 +254,9 @@ impl UpstreamDialer for HttpConnectDialer {
                 timeout,
                 async {
                     let mut stream = self.connect_proxy(timeout).await?;
-                    let leftover = connect_tunnel(
-                        &mut stream,
-                        &target,
-                        self.authorization.as_deref(),
-                        &upstream,
-                    )
-                    .await?;
+                    let leftover =
+                        connect_tunnel(&mut stream, &target, self.proxy_authorization(), &upstream)
+                            .await?;
                     Ok(stream.with_prefix(leftover))
                 },
             )
@@ -304,7 +310,12 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     validate_authority(target).map_err(invalid_target)?;
-    let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    // Allocated once: a buffer that grows leaves unwiped copies of the credentials behind.
+    let capacity = 2 * target.len() + authorization.map_or(0, str::len) + 64;
+    let mut req = Zeroizing::new(String::with_capacity(capacity));
+    for part in ["CONNECT ", target, " HTTP/1.1\r\nHost: ", target, "\r\n"] {
+        req.push_str(part);
+    }
     if let Some(auth) = authorization {
         req.push_str("Proxy-Authorization: ");
         req.push_str(auth);
@@ -371,7 +382,7 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::upstream::BAD_TARGET_HOSTS;
+    use crate::upstream::{BAD_TARGET_HOSTS, NON_CANONICAL_IPV4};
 
     async fn run(reply: &'static [u8], auth: Option<&str>) -> (io::Result<Vec<u8>>, String) {
         let (mut client, mut server) = tokio::io::duplex(4096);
@@ -422,7 +433,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let dialer = HttpConnectDialer::http("127.0.0.1", port)
             .with_credentials(Some(("alice".into(), "pw".into())));
-        let bad = BAD_TARGET_HOSTS.iter().map(|h| (*h, 443));
+        let bad = BAD_TARGET_HOSTS
+            .iter()
+            .chain(NON_CANONICAL_IPV4)
+            .map(|h| (*h, 443));
         for (host, port) in bad.chain([("a.example", 0), ("10.0.0.1", 0), ("::1", 0)]) {
             let err = dialer
                 .connect(host, port, Duration::from_secs(5))
@@ -464,7 +478,10 @@ mod tests {
 
     #[tokio::test]
     async fn tunnel_refuses_bad_targets_without_sending_a_request() {
-        let bad = BAD_TARGET_HOSTS.iter().map(|h| format!("{h}:443"));
+        let bad = BAD_TARGET_HOSTS
+            .iter()
+            .chain(NON_CANONICAL_IPV4)
+            .map(|h| format!("{h}:443"));
         let malformed = [
             "a.example",
             "a.example:",

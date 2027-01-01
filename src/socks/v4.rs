@@ -8,6 +8,9 @@
 //! and dialed via the decision's failover chain; SOCKS4a domains reach proxy upstreams
 //! unresolved.
 //!
+//! When inbound authentication is configured, every request is refused with `0x5B` before it is
+//! routed: SOCKS4 has no password, and its user ID proves nothing.
+//!
 //! Reply: `VN=0x00 | CD (0x5A granted / 0x5B rejected) | DSTPORT(2) | DSTIP(4)`.
 
 use std::io;
@@ -151,6 +154,16 @@ pub(super) async fn serve(proxy: &SocksProxy, mut conn: Connection) {
         session.proto, session.cmd, req.target, req.user_id
     ));
 
+    if proxy.auth.is_some() {
+        logger.info(format!(
+            "{} from {peer} refused: this proxy requires a password, which SOCKS4 cannot send",
+            session.proto
+        ));
+        let _ = conn.stream.write_all(&reply(REPLY_REJECTED, None)).await;
+        session.finish(&proxy.access, "auth_required", 0, 0).await;
+        return;
+    }
+
     if req.cmd != CMD_CONNECT {
         let _ = conn.stream.write_all(&reply(REPLY_REJECTED, None)).await;
         session
@@ -187,7 +200,7 @@ pub(super) async fn serve(proxy: &SocksProxy, mut conn: Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::upstream::BAD_TARGET_HOSTS;
+    use crate::upstream::{BAD_TARGET_HOSTS, NON_CANONICAL_IPV4};
 
     fn v4_request(cmd: u8, port: u16, ip: [u8; 4], user: &[u8], domain: Option<&[u8]>) -> Vec<u8> {
         let mut req = vec![VERSION, cmd];
@@ -224,7 +237,10 @@ mod tests {
     #[tokio::test]
     async fn rejects_malformed_domains_and_port_zero() {
         // A NUL ends the SOCKS4a field, so it can never be part of the domain.
-        let bad = BAD_TARGET_HOSTS.iter().filter(|h| !h.contains('\0'));
+        let bad = BAD_TARGET_HOSTS
+            .iter()
+            .chain(NON_CANONICAL_IPV4)
+            .filter(|h| !h.contains('\0'));
         let bad = bad.map(|h| (h.as_bytes(), 80));
         for (domain, port) in bad.chain([(&b"\xff"[..], 80), (b"example.com", 0), (b"::1", 0)]) {
             let raw = v4_request(CMD_CONNECT, port, [0, 0, 0, 1], b"", Some(domain));
