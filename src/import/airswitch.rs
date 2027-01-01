@@ -38,6 +38,14 @@ use crate::routing::{
 pub const URL_RULE_NOTE: &str =
     "URL rule: only matches plain HTTP or MITM-decrypted HTTPS (never SOCKS or opaque CONNECT)";
 
+/// Longest chain of profiles (the selected one included) that flattening follows.
+const MAX_NESTING_DEPTH: usize = 32;
+
+/// Most rules one import may flatten into. Every reference to a nested profile repeats its
+/// rules, so a few KB of profiles that reference each other could otherwise expand without
+/// bound.
+const MAX_FLAT_RULES: usize = 50_000;
+
 /// Errors that stop an import (everything else is a warning).
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -67,6 +75,8 @@ pub enum ImportError {
     AmbiguousSwitch { available: Vec<String> },
     #[error("SwitchProfile cycle detected: {}", .cycle.join(" -> "))]
     Cycle { cycle: Vec<String> },
+    #[error("the SwitchProfiles are too complex to import: {0}")]
+    TooComplex(String),
 }
 
 fn list(names: &[String]) -> String {
@@ -318,6 +328,8 @@ struct Converter<'a> {
     out_profiles: Vec<ImportedProfile>,
     slugs: SlugAllocator,
     warnings: Warnings,
+    /// Rules flattened so far (see [`MAX_FLAT_RULES`]).
+    flat_rules: usize,
 }
 
 fn empty_rule() -> RuleConfig {
@@ -393,6 +405,7 @@ impl<'a> Converter<'a> {
             out_profiles: Vec::new(),
             slugs: SlugAllocator::new(),
             warnings: Warnings::default(),
+            flat_rules: 0,
         }
     }
 
@@ -840,10 +853,27 @@ impl<'a> Converter<'a> {
             cycle.push(name.to_string());
             return Err(ImportError::Cycle { cycle });
         }
+        if stack.len() >= MAX_NESTING_DEPTH {
+            return Err(ImportError::TooComplex(format!(
+                "profile {name:?} is nested more than {MAX_NESTING_DEPTH} levels deep"
+            )));
+        }
         stack.push(name.to_string());
         let out = self.flatten(name, stack);
         stack.pop();
         out
+    }
+
+    /// Count one more flattened rule. A rule is counted when it is created, not when an outer
+    /// profile takes it over, so the count is the size of the final table.
+    fn count_rule(&mut self) -> Result<(), ImportError> {
+        self.flat_rules += 1;
+        if self.flat_rules > MAX_FLAT_RULES {
+            return Err(ImportError::TooComplex(format!(
+                "they expand to more than {MAX_FLAT_RULES} rules"
+            )));
+        }
+        Ok(())
     }
 
     /// Flatten the rules of a SwitchProfile / VirtualProfile / rule list into evaluation
@@ -852,6 +882,8 @@ impl<'a> Converter<'a> {
         let (raw, default_name) = self.raw_rules(name);
         let mut out = Vec::new();
         for r in raw {
+            // The rule itself, or the fallback rule of the nested profile it points at.
+            self.count_rule()?;
             match self.resolve_ref(&r.profile) {
                 Ref::Leaf(t) => out.push(FlatRule {
                     cond: r.cond,
@@ -2101,6 +2133,93 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, ImportError::Cycle { .. }), "{err}");
         assert!(err.to_string().contains("a -> b -> a"), "{err}");
+    }
+
+    /// `levels` SwitchProfiles `p0`, `p1`, ...: each has two rules that both point at the next
+    /// one, and the last one points at `direct`.
+    fn diamond(levels: usize) -> String {
+        let profiles: Vec<String> = (0..levels)
+            .map(|i| {
+                let next = if i + 1 == levels {
+                    "direct".to_string()
+                } else {
+                    format!("p{}", i + 1)
+                };
+                let rule = |host: &str| {
+                    format!(
+                        r#"{{"condition":{{"conditionType":"HostWildcardCondition","pattern":"{host}{i}.test"}},"profileName":"{next}"}}"#
+                    )
+                };
+                format!(
+                    r#""+p{i}":{{"name":"p{i}","profileType":"SwitchProfile","defaultProfileName":"direct","rules":[{},{}]}}"#,
+                    rule("a"),
+                    rule("b")
+                )
+            })
+            .collect();
+        format!(r#"{{"-startupProfileName":"p0",{}}}"#, profiles.join(","))
+    }
+
+    #[test]
+    fn exponential_profile_graphs_are_rejected() {
+        // Small graphs still import in full: f(1) = 2 rules, f(n) = 2 * (f(n - 1) + 1).
+        assert_eq!(conv(&diamond(5)).rules.len(), 62);
+
+        let bomb = diamond(25);
+        assert!(bomb.len() < 8 * 1024, "{}", bomb.len());
+        let err = convert(&bomb, &ImportOptions::default()).unwrap_err();
+        assert!(matches!(err, ImportError::TooComplex(_)), "{err}");
+        assert!(err.to_string().contains("more than 50000 rules"), "{err}");
+    }
+
+    #[test]
+    fn profile_nesting_depth_is_bounded() {
+        let chain = |len: usize| {
+            let profiles: Vec<String> = (0..len)
+                .map(|i| {
+                    let next = if i + 1 == len {
+                        "direct".to_string()
+                    } else {
+                        format!("v{}", i + 1)
+                    };
+                    format!(
+                        r#""+v{i}":{{"name":"v{i}","profileType":"VirtualProfile","defaultProfileName":"{next}"}}"#
+                    )
+                })
+                .collect();
+            let json = format!(r#"{{"-startupProfileName":"v0",{}}}"#, profiles.join(","));
+            convert(&json, &ImportOptions::default())
+        };
+        assert_eq!(chain(MAX_NESTING_DEPTH).unwrap().default, ["direct"]);
+        let err = chain(MAX_NESTING_DEPTH + 1).unwrap_err();
+        assert!(matches!(err, ImportError::TooComplex(_)), "{err}");
+        assert!(err.to_string().contains("32 levels"), "{err}");
+    }
+
+    #[test]
+    fn flat_rule_limit_counts_each_final_rule_once() {
+        // A rule list behind one nested rule: its rules plus that rule's fallback.
+        let import = |lines: usize| {
+            let list: String = (0..lines).map(|i| format!("h{i}.test\\n")).collect();
+            let json = format!(
+                r#"{{"-startupProfileName":"s",
+                   "+s":{{"name":"s","profileType":"SwitchProfile","defaultProfileName":"direct","rules":[
+                     {{"condition":{{"conditionType":"HostWildcardCondition","pattern":"*"}},"profileName":"list"}}]}},
+                   "+list":{{"name":"list","profileType":"SwitchyRuleListProfile",
+                     "matchProfileName":"direct","defaultProfileName":"direct",
+                     "ruleList":"[SwitchyOmega Conditions]\n{list}"}}}}"#
+            );
+            let root: Map<String, Value> = serde_json::from_str(&json).unwrap();
+            let mut converter = Converter::new(&root);
+            converter
+                .flatten("s", &mut vec!["s".to_string()])
+                .map(|(rules, _)| rules.len())
+        };
+        assert_eq!(import(MAX_FLAT_RULES - 1).unwrap(), MAX_FLAT_RULES);
+        assert!(matches!(
+            import(MAX_FLAT_RULES),
+            Err(ImportError::TooComplex(_))
+        ));
     }
 
     #[test]

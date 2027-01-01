@@ -17,9 +17,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::blocklist::BlocklistPolicy;
 use crate::filter::AccessDenied;
@@ -450,7 +452,7 @@ impl ProfileConfig {
                 .map_err(|e| err(format!("environment variable {var}: {e}")));
         }
         if let Some(path) = &self.password_file {
-            let text = fs::read_to_string(path)
+            let text = read_text_file(path, MAX_SECRET_FILE_SIZE)
                 .map_err(|e| err(format!("password file {}: {e}", path.display())))?;
             return Ok(Some(trim_newline(&text).to_string()));
         }
@@ -713,6 +715,53 @@ pub(crate) fn trim_newline(text: &str) -> &str {
     text.strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text)
+}
+
+/// Largest accepted password or passphrase file.
+pub(crate) const MAX_SECRET_FILE_SIZE: u64 = 64 * 1024;
+
+/// Read a whole regular file of at most `max_bytes` bytes. The contents may be secret, so the
+/// buffer is wiped when dropped.
+pub(crate) fn read_file(path: &Path, max_bytes: u64) -> io::Result<Zeroizing<Vec<u8>>> {
+    let check = |meta: fs::Metadata| {
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        Ok(meta.len())
+    };
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("larger than the limit of {max_bytes} bytes"),
+        )
+    };
+    // Opening a pipe would wait for a writer, so look at the path first; the opened file is
+    // checked again because the path may have been replaced in between.
+    check(fs::metadata(path)?)?;
+    let file = File::open(path)?;
+    let len = check(file.metadata()?)?;
+    if len > max_bytes {
+        return Err(too_large());
+    }
+    // Allocated once, with room to spare: a buffer that grows leaves unwiped copies behind.
+    let capacity = usize::try_from(len).unwrap_or(0) + 64;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    // One byte over the limit shows that the file grew past it since.
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// [`read_file`] for UTF-8 text.
+pub(crate) fn read_text_file(path: &Path, max_bytes: u64) -> io::Result<Zeroizing<String>> {
+    std::str::from_utf8(&read_file(path, max_bytes)?)
+        .map(|text| Zeroizing::new(text.to_owned()))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not valid UTF-8"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1394,6 +1443,45 @@ mod tests {
 
     fn state(text: &str) -> RoutingState {
         RoutingState::from_input(&test_support::input(text), DialerOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn password_file_must_be_a_small_regular_file() {
+        let dir = std::env::temp_dir().join(format!("rc-password-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("password");
+        let resolve = |path: &Path| {
+            let mut profile = ProfileConfig::of_kind(ProfileType::Http);
+            profile.password_file = Some(path.to_path_buf());
+            profile.resolve_password("corp")
+        };
+
+        fs::write(&path, "s3cret\n").unwrap();
+        assert_eq!(resolve(&path).unwrap().as_deref(), Some("s3cret"));
+        let max = usize::try_from(MAX_SECRET_FILE_SIZE).unwrap();
+        fs::write(&path, "x".repeat(max)).unwrap();
+        assert_eq!(resolve(&path).unwrap().unwrap().len(), max);
+
+        fs::write(&path, "x".repeat(max + 1)).unwrap();
+        let err = resolve(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("larger than the limit of 65536 bytes"),
+            "{err}"
+        );
+        fs::write(&path, b"s3cret\xff").unwrap();
+        let err = resolve(&path).unwrap_err().to_string();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+        assert!(!err.contains("s3cret"), "{err}");
+
+        let err = resolve(&dir).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        // A device can be read without end.
+        #[cfg(unix)]
+        {
+            let err = resolve(Path::new("/dev/zero")).unwrap_err().to_string();
+            assert!(err.contains("not a regular file"), "{err}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

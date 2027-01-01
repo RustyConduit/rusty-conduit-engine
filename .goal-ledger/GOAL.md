@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0003
+- Last completed phase: phase-0004
 
 ## Execution
 - Execution mode: delegated
@@ -27,15 +27,15 @@
 - [done] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
 - [done] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
-- [ongoing] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
+- [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [todo] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0004 executing
-- Next role: executor
-- Next action: finish phase-0004
-- Last verified evidence: planner verified phase-0003 diff (66f9d7c) and re-ran verify suite (83 tests default, 75 with --no-default-features, clippy/fmt clean)
+- Current position: phase-0004 done
+- Next role: planner
+- Next action: review phase-0004 and continue
+- Last verified evidence: phase-0004 `## Verify` commands all exit 0; `cargo test --all-features --locked` 366 passed; PURE_RUST_CRYPTO_OK
 - Blockers: none
 
 ## Review
@@ -54,3 +54,4 @@
 - planner accepted phase-0002 and delegated phase-0003 to herdr-subagent claude (opus, effort=high)
 - phase-0003 done: failover stops on filter denials and invalid targets, `<local>` skips IPv6 literals, `IpNet::contains` checks mapped IPv6 in both forms, `WebGuard` collects fragmented prefixes
 - planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
+- phase-0004 done: AirSwitch depth and rule caps, bounded regular-file reads, userinfo-free HTTP access records, `0o600` log files, CA key and passphrase zeroization

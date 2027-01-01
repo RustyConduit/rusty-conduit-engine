@@ -7,16 +7,17 @@ pub mod cache;
 pub mod signer;
 
 use std::fmt;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::crypto::CryptoProvider;
 use time::OffsetDateTime;
+use zeroize::Zeroizing;
 
 use crate::filter::FilterRule;
 use crate::http::mitm_tunnel::{upstream_client_config, MitmInterceptor};
+use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
 use ca::{CaError, CaMaterial};
 use cache::CertCache;
 use signer::{LeafSigner, SignError};
@@ -123,11 +124,13 @@ impl MitmOptions {
         }
         match &self.passphrase_file {
             Some(path) => {
-                let text = fs::read_to_string(path).map_err(|source| PassphraseError {
-                    path: path.clone(),
-                    source,
+                let text = read_text_file(path, MAX_SECRET_FILE_SIZE).map_err(|source| {
+                    PassphraseError {
+                        path: path.clone(),
+                        source,
+                    }
                 })?;
-                Ok(Some(crate::routing::trim_newline(&text).to_string()))
+                Ok(Some(trim_newline(&text).to_string()))
             }
             None => Ok(None),
         }
@@ -185,8 +188,8 @@ impl MitmState {
         provider: Arc<CryptoProvider>,
         upstream: rustls::ClientConfig,
     ) -> Result<Self, MitmError> {
-        let passphrase = cfg.resolve_passphrase()?;
-        let ca = CaMaterial::load(source, passphrase.as_deref())?;
+        let passphrase = cfg.resolve_passphrase()?.map(Zeroizing::new);
+        let ca = CaMaterial::load(source, passphrase.as_ref().map(|p| p.as_str()))?;
         Self::from_material(cfg, &ca, provider, upstream)
     }
 
@@ -214,8 +217,9 @@ impl MitmState {
         provider: Arc<CryptoProvider>,
         upstream: rustls::ClientConfig,
     ) -> Result<Self, MitmError> {
-        let passphrase = opts.resolve_passphrase()?;
-        let ca = CaMaterial::from_pem_bytes(cert_chain_pem, key_pem, passphrase.as_deref())?;
+        let passphrase = opts.resolve_passphrase()?.map(Zeroizing::new);
+        let passphrase = passphrase.as_ref().map(|p| p.as_str());
+        let ca = CaMaterial::from_pem_bytes(cert_chain_pem, key_pem, passphrase)?;
         Self::from_material(opts, &ca, provider, upstream)
     }
 
@@ -298,6 +302,36 @@ mod tests {
             MitmState::from_options(&cfg),
             Err(MitmError::Passphrase(_))
         ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn passphrase_file_must_be_a_small_regular_file() {
+        let dir = std::env::temp_dir().join(format!("rc-mitm-pass-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pass");
+        let resolve = |path: &std::path::Path| {
+            MitmOptions {
+                passphrase_file: Some(path.to_path_buf()),
+                ..MitmOptions::default()
+            }
+            .resolve_passphrase()
+        };
+
+        fs::write(&path, "s3cret\r\n").unwrap();
+        assert_eq!(resolve(&path).unwrap().as_deref(), Some("s3cret"));
+        let max = usize::try_from(MAX_SECRET_FILE_SIZE).unwrap();
+        fs::write(&path, "x".repeat(max)).unwrap();
+        assert_eq!(resolve(&path).unwrap().unwrap().len(), max);
+
+        fs::write(&path, "x".repeat(max + 1)).unwrap();
+        let err = resolve(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("larger than the limit of 65536 bytes"),
+            "{err}"
+        );
+        let err = resolve(&dir).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

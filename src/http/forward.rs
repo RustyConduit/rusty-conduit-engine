@@ -27,7 +27,7 @@ use hyper_util::rt::TokioIo;
 
 use super::error_page::page_target;
 use super::{dial_error_status, failed_route, CountingBody, ProxyBody, RequestCtx};
-use crate::logging::log_debug;
+use crate::logging::{log_debug, strip_userinfo};
 use crate::router::{ResolvedTarget, RouteRequest};
 use crate::routing::{resolve_route_async, Inbound};
 use crate::server::RoutingState;
@@ -166,7 +166,8 @@ pub fn forward_chain(
 
 /// Forward one plain HTTP request upstream and stream the response back.
 pub(crate) async fn handle(ctx: &RequestCtx, req: Request<Incoming>) -> Response<ProxyBody> {
-    let mut guard = ctx.access_guard("http", false, req.method().as_str(), req.uri().to_string());
+    let logged = strip_userinfo(&req.uri().to_string()).into_owned();
+    let mut guard = ctx.access_guard("http", false, req.method().as_str(), logged);
     let logger = &ctx.proxy.logger;
 
     let target = match parse_target(req.uri()) {
@@ -370,6 +371,90 @@ mod tests {
         );
         assert!(parse_target(&"/relative".parse().unwrap()).is_err());
         assert!(parse_target(&"https://example.com/".parse().unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn access_records_never_carry_userinfo() {
+        use crate::http::HttpProxy;
+        use crate::logging::{AccessLogConfig, AccessLogger, AccessRecord};
+        use crate::logging::{LogFormat, LogLevel, Logger};
+        use crate::routing::{RoutingInput, PROFILE_BLOCK};
+        use crate::server::Connection;
+        use crate::upstream::DialerOptions;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio_util::sync::CancellationToken;
+
+        let logger = Logger::with_writer(LogLevel::Quiet, Box::new(std::io::sink()));
+        let (tx, mut records) = tokio::sync::mpsc::unbounded_channel();
+        let access = AccessLogger::start(
+            AccessLogConfig::new(LogLevel::Quiet, LogFormat::Text, None, None),
+            logger.clone(),
+        )
+        .await
+        .unwrap()
+        .with_channel(tx);
+        let mut input = RoutingInput::default();
+        input.routing.default = crate::routing::OneOrMany::One(PROFILE_BLOCK.into());
+        let routing = RoutingState::from_input(&input, DialerOptions::default())
+            .unwrap()
+            .shared();
+        let proxy = HttpProxy::new(routing, access, logger);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+
+        // Routed (and blocked), refused by `parse_target`, and a refused `CONNECT`.
+        for (request, status, target) in [
+            (
+                "GET http://user:pass@example.test:8080/a?b=c@d",
+                "403",
+                "http://example.test:8080/a?b=c@d",
+            ),
+            (
+                "GET https://user:pass@example.test/a",
+                "400",
+                "https://example.test/a",
+            ),
+            (
+                "CONNECT user:pass@example.test:443",
+                "400",
+                "example.test:443",
+            ),
+        ] {
+            let mut client = TcpStream::connect(local).await.unwrap();
+            let (stream, peer) = listener.accept().await.unwrap();
+            let proxy = proxy.clone();
+            let serve = tokio::spawn(async move {
+                let shutdown = CancellationToken::new();
+                proxy
+                    .serve(Connection {
+                        stream,
+                        peer,
+                        local,
+                        shutdown,
+                    })
+                    .await;
+            });
+            client
+                .write_all(
+                    format!("{request} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await.unwrap();
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status}")),
+                "{answer}"
+            );
+            assert!(!answer.contains("user:pass"), "{answer}");
+            serve.await.unwrap();
+            let AccessRecord::Http(record) = records.recv().await.unwrap() else {
+                panic!("expected an HTTP record");
+            };
+            assert_eq!(record.target, target, "{request}");
+        }
     }
 
     #[test]

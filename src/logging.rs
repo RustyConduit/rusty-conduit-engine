@@ -13,6 +13,7 @@
 //! Every access/SOCKS record carries routing visibility: `rule`, `profile`, and a redacted
 //! `upstream` (credentials are never emitted).
 
+use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -779,10 +780,30 @@ impl Sinks {
     }
 }
 
+/// `target` (a URL or a `host:port` authority) without the `userinfo@` of its authority.
+pub(crate) fn strip_userinfo(target: &str) -> Cow<'_, str> {
+    let ends_authority = ['/', '?', '#'];
+    let start = match target.find("://") {
+        Some(i) if !target[..i].contains(ends_authority) => i + 3,
+        _ => 0,
+    };
+    let end = target[start..]
+        .find(ends_authority)
+        .map_or(target.len(), |i| start + i);
+    match target[start..end].rfind('@') {
+        Some(at) => Cow::Owned([&target[..start], &target[start + at + 1..]].concat()),
+        None => Cow::Borrowed(target),
+    }
+}
+
+/// Open a log file for appending. A new file is readable by its owner only (on Unix); an
+/// existing one keeps its permissions.
 async fn open_append(path: &Path) -> io::Result<BufWriter<tokio::fs::File>> {
-    let file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options
         .open(path)
         .await
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
@@ -956,16 +977,22 @@ impl AccessLogger {
         }
     }
 
+    /// `record` as it is delivered: tagged with this handle's direction, and without
+    /// credentials in its target.
+    fn finish_http<'a>(&self, record: &'a HttpAccessRecord) -> Cow<'a, HttpAccessRecord> {
+        let mut record = Cow::Borrowed(record);
+        if record.direction.is_none() && self.direction.is_some() {
+            record.to_mut().direction = self.direction;
+        }
+        if let Cow::Owned(target) = strip_userinfo(&record.target) {
+            record.to_mut().target = target;
+        }
+        record
+    }
+
     /// Record an HTTP/HTTPS access entry.
     pub async fn log_http(&self, record: &HttpAccessRecord) {
-        let mut owned;
-        let record = if record.direction.is_none() && self.direction.is_some() {
-            owned = record.clone();
-            owned.direction = self.direction;
-            &owned
-        } else {
-            record
-        };
+        let record = &*self.finish_http(record);
         if let Some(sink) = &self.sink {
             sink(&AccessRecord::Http(record.clone()));
         }
@@ -981,14 +1008,7 @@ impl AccessLogger {
     /// its formatted line with `try_send`. Returns the formatted line only when the writer
     /// queue is full, so the caller can finish delivery with [`Self::send_http_line`].
     pub(crate) fn try_log_http(&self, record: &HttpAccessRecord) -> Option<String> {
-        let mut owned;
-        let record = if record.direction.is_none() && self.direction.is_some() {
-            owned = record.clone();
-            owned.direction = self.direction;
-            &owned
-        } else {
-            record
-        };
+        let record = &*self.finish_http(record);
         if let Some(sink) = &self.sink {
             sink(&AccessRecord::Http(record.clone()));
         }
@@ -1113,6 +1133,92 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ))
+    }
+
+    #[test]
+    fn strip_userinfo_touches_only_the_authority() {
+        for (target, expected) in [
+            (
+                "http://user:pass@example.com:8080/a/b?q=1",
+                "http://example.com:8080/a/b?q=1",
+            ),
+            ("http://user@[::1]:81/", "http://[::1]:81/"),
+            ("http://a@b@example.com?x", "http://example.com?x"),
+            ("user:pass@example.com:443", "example.com:443"),
+        ] {
+            assert_eq!(strip_userinfo(target), expected);
+        }
+        for target in [
+            "http://example.com/@user?mail=a@b.test",
+            "http://example.com?mail=a@b.test",
+            "/login?next=http://user:pass@example.com/",
+            "example.com:443",
+            "*",
+            "",
+        ] {
+            assert!(matches!(strip_userinfo(target), Cow::Borrowed(t) if t == target));
+        }
+    }
+
+    #[tokio::test]
+    async fn userinfo_never_reaches_the_log_or_the_sink() {
+        let http = temp_path("userinfo");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let logger = AccessLogger::start(
+            AccessLogConfig::new(LogLevel::Quiet, LogFormat::Text, Some(http.clone()), None),
+            Logger::with_writer(LogLevel::Quiet, Box::new(io::sink())),
+        )
+        .await
+        .unwrap()
+        .with_direction(ProxyDirection::Forward)
+        .with_channel(tx);
+        let record = HttpAccessRecord {
+            target: "user:pass@example.com:443".into(),
+            ..http_record()
+        };
+        logger.log_http(&record).await;
+        assert_eq!(logger.try_log_http(&record), None);
+        logger.shutdown().await.unwrap();
+
+        let text = std::fs::read_to_string(&http).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert_eq!(text.matches("example.com:443").count(), 2, "{text}");
+        assert!(!text.contains("user:pass"), "{text}");
+        for _ in 0..2 {
+            let AccessRecord::Http(got) = rx.try_recv().unwrap() else {
+                panic!("expected an HTTP record");
+            };
+            assert_eq!(got.target, "example.com:443");
+            assert_eq!(got.direction, Some(ProxyDirection::Forward));
+        }
+        std::fs::remove_file(http).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_log_files_are_private_and_existing_ones_keep_their_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let (new, existing) = (temp_path("mode-new"), temp_path("mode-existing"));
+        std::fs::write(&existing, "").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let logger = AccessLogger::start(
+            AccessLogConfig::new(
+                LogLevel::Quiet,
+                LogFormat::Text,
+                Some(new.clone()),
+                Some(existing.clone()),
+            ),
+            Logger::with_writer(LogLevel::Quiet, Box::new(io::sink())),
+        )
+        .await
+        .unwrap();
+        logger.shutdown().await.unwrap();
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(mode(&existing), 0o644);
+        std::fs::remove_file(new).ok();
+        std::fs::remove_file(existing).ok();
     }
 
     fn http_record() -> HttpAccessRecord {

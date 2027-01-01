@@ -1901,6 +1901,118 @@ mod tests {
         assert!(Arc::ptr_eq(ticketer, clone.ticketer.as_ref().unwrap()));
     }
 
+    #[tokio::test]
+    async fn access_records_never_carry_userinfo() {
+        use crate::http::HttpProxy;
+        use crate::logging::{AccessLogConfig, AccessRecord, LogFormat, LogLevel};
+        use crate::mitm::ca::test_support::test_ca;
+        use crate::mitm::{MitmOptions, MitmState};
+        use crate::routing::{RoutingInput, RoutingState};
+        use crate::server::Connection;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let logger = Logger::with_writer(LogLevel::Quiet, Box::new(std::io::sink()));
+        let (tx, mut records) = tokio::sync::mpsc::unbounded_channel();
+        let access = AccessLogger::start(
+            AccessLogConfig::new(LogLevel::Quiet, LogFormat::Text, None, None),
+            logger.clone(),
+        )
+        .await
+        .unwrap()
+        .with_channel(tx);
+        // A URL rule: requests are routed (and blocked) one by one, so nothing is dialed.
+        let input = RoutingInput {
+            routing: toml::from_str(
+                "default = \"direct\"\n[[rules]]\nkeyword = \"blockme\"\ntarget = \"block\"",
+            )
+            .unwrap(),
+            ..RoutingInput::default()
+        };
+        let routing = RoutingState::from_input(&input, crate::upstream::DialerOptions::default())
+            .unwrap()
+            .shared();
+        let ca = test_ca();
+        let mitm = MitmState::from_pem_bytes(
+            ca.cert_pem.as_bytes(),
+            ca.key_pem.as_bytes(),
+            &MitmOptions::default(),
+        )
+        .unwrap();
+        let proxy = HttpProxy::new(routing, access, logger).with_mitm(Arc::new(mitm.interceptor));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let connect = |request: &'static str| {
+            let (listener, proxy) = (&listener, proxy.clone());
+            async move {
+                let mut client = TcpStream::connect(local).await.unwrap();
+                let (stream, peer) = listener.accept().await.unwrap();
+                let serve = tokio::spawn(async move {
+                    let shutdown = CancellationToken::new();
+                    proxy
+                        .serve(Connection {
+                            stream,
+                            peer,
+                            local,
+                            shutdown,
+                        })
+                        .await;
+                });
+                client.write_all(request.as_bytes()).await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(client.read_u8().await.unwrap());
+                }
+                (client, String::from_utf8(head).unwrap(), serve)
+            }
+        };
+        let mut next_target = || {
+            let record = records.try_recv().unwrap();
+            let AccessRecord::Http(record) = record else {
+                panic!("expected an HTTP record");
+            };
+            assert!(record.mitm);
+            record.target
+        };
+
+        // A `CONNECT` refused before interception.
+        let (client, head, serve) =
+            connect("CONNECT user:pass@app.test:443 HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+        drop(client);
+        serve.await.unwrap();
+        assert_eq!(next_target(), "app.test:443");
+
+        // Decrypted requests naming credentials in the URI or in `Host`.
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.cert_der.clone().into()).unwrap();
+        let config =
+            Arc::new(client_config_with_roots(crate::mitm::crypto_provider(), roots).unwrap());
+        for request in [
+            "GET https://user:pass@app.test/blockme?a=b@c HTTP/1.1\r\nHost: app.test\r\n",
+            "GET /blockme?a=b@c HTTP/1.1\r\nHost: user:pass@app.test\r\n",
+        ] {
+            let (client, head, serve) =
+                connect("CONNECT app.test:443 HTTP/1.1\r\nHost: app.test:443\r\n\r\n").await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let mut tls = TlsConnector::from(Arc::clone(&config))
+                .connect(ServerName::try_from("app.test").unwrap(), client)
+                .await
+                .unwrap();
+            tls.write_all(format!("{request}Connection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut answer = Vec::new();
+            tls.read_to_end(&mut answer).await.ok();
+            let answer = String::from_utf8(answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+            assert!(!answer.contains("user:pass"), "{answer}");
+            drop(tls);
+            serve.await.unwrap();
+            assert_eq!(next_target(), "https://app.test/blockme?a=b@c", "{request}");
+        }
+    }
+
     #[test]
     fn authority_host_brackets_ipv6() {
         assert_eq!(authority_host("::1"), "[::1]");

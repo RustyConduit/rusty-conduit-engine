@@ -20,7 +20,6 @@
 //! validity window, and matches the private key. Any failure is a startup `FATAL`.
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,8 +28,16 @@ use rcgen::KeyPair;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use time::OffsetDateTime;
 use x509_parser::pem::Pem;
+use zeroize::Zeroizing;
 
 use super::CaSource;
+use crate::routing::read_file;
+
+/// Key bytes, wiped when dropped.
+type SecretBytes = Zeroizing<Vec<u8>>;
+
+/// A PKCS#8 private key, wiped when dropped.
+type SecretKey = Zeroizing<PrivatePkcs8KeyDer<'static>>;
 
 /// Errors raised while loading or validating the MITM CA.
 #[derive(Debug, thiserror::Error)]
@@ -91,10 +98,10 @@ pub enum CaError {
 }
 
 /// A loaded, validated CA: certificate chain (`chain[0]` is the signing CA) and its
-/// PKCS#8 private key.
+/// PKCS#8 private key, which is wiped from memory on drop.
 pub struct CaMaterial {
     chain: Vec<CertificateDer<'static>>,
-    key: PrivatePkcs8KeyDer<'static>,
+    key: SecretKey,
     subject: String,
     not_before: OffsetDateTime,
     not_after: OffsetDateTime,
@@ -145,7 +152,7 @@ impl CaMaterial {
         let chain: Vec<CertificateDer<'static>> = pem_blocks(cert_pem)?
             .into_iter()
             .filter(|p| p.label == "CERTIFICATE" || p.label == "TRUSTED CERTIFICATE")
-            .map(|p| CertificateDer::from(p.contents))
+            .map(|p| CertificateDer::from(p.contents.to_vec()))
             .collect();
         if chain.is_empty() {
             return Err(CaError::NoCertificate);
@@ -174,7 +181,7 @@ impl CaMaterial {
         }
         let mut explicit_ec = false;
         for bag in &archive.keys {
-            let der = match normalize_pkcs8(bag.key.as_der().to_vec()) {
+            let der = match normalize_pkcs8(Zeroizing::new(bag.key.as_der().to_vec())) {
                 Ok(der) => der,
                 Err(CaError::ExplicitEcParameters) => {
                     explicit_ec = true;
@@ -182,8 +189,8 @@ impl CaMaterial {
                 }
                 Err(_) => continue,
             };
-            let key = PrivatePkcs8KeyDer::from(der);
-            let Ok(pair) = KeyPair::try_from(&key) else {
+            let key = secret_key(der);
+            let Ok(pair) = KeyPair::try_from(&*key) else {
                 continue;
             };
             if let Some(idx) = certs.iter().position(|c| cert_matches_key(c, &pair)) {
@@ -199,10 +206,7 @@ impl CaMaterial {
         Err(CaError::KeyMismatch)
     }
 
-    fn assemble(
-        chain: Vec<CertificateDer<'static>>,
-        key: PrivatePkcs8KeyDer<'static>,
-    ) -> Result<Self, CaError> {
+    fn assemble(chain: Vec<CertificateDer<'static>>, key: SecretKey) -> Result<Self, CaError> {
         let (_, x509) = x509_parser::parse_x509_certificate(&chain[0])
             .map_err(|e| CaError::Certificate(e.to_string()))?;
         let validity = x509.validity();
@@ -244,7 +248,7 @@ impl CaMaterial {
 
     /// The signing key as an `rcgen` key pair.
     pub fn key_pair(&self) -> Result<KeyPair, CaError> {
-        KeyPair::try_from(&self.key).map_err(|e| CaError::Key(e.to_string()))
+        KeyPair::try_from(&*self.key).map_err(|e| CaError::Key(e.to_string()))
     }
 
     /// CA certificate chain; `chain()[0]` is the signing CA.
@@ -271,8 +275,11 @@ impl CaMaterial {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, CaError> {
-    fs::read(path).map_err(|source| CaError::Read {
+/// Largest accepted CA certificate, key, or PKCS#12 file.
+const MAX_CA_FILE_SIZE: u64 = 16 * 1024 * 1024;
+
+fn read(path: &Path) -> Result<SecretBytes, CaError> {
+    read_file(path, MAX_CA_FILE_SIZE).map_err(|source| CaError::Read {
         path: path.to_path_buf(),
         source,
     })
@@ -293,12 +300,26 @@ fn cert_matches_key(cert: &CertificateDer<'_>, pair: &KeyPair) -> bool {
     }
 }
 
+/// Move `der` into a PKCS#8 key without leaving a copy.
+fn secret_key(mut der: SecretBytes) -> SecretKey {
+    Zeroizing::new(PrivatePkcs8KeyDer::from(std::mem::take(&mut *der)))
+}
+
+/// A decoded PEM block.
+struct PemBlock {
+    label: String,
+    contents: SecretBytes,
+}
+
 /// All PEM blocks in `input` (text outside blocks is ignored).
-fn pem_blocks(input: &[u8]) -> Result<Vec<Pem>, CaError> {
+fn pem_blocks(input: &[u8]) -> Result<Vec<PemBlock>, CaError> {
     let mut out = Vec::new();
     for item in Pem::iter_from_buffer(input) {
         match item {
-            Ok(pem) => out.push(pem),
+            Ok(pem) => out.push(PemBlock {
+                label: pem.label,
+                contents: Zeroizing::new(pem.contents),
+            }),
             Err(x509_parser::error::PEMError::MissingHeader) => break,
             Err(e) => return Err(CaError::Pem(e.to_string())),
         }
@@ -307,11 +328,9 @@ fn pem_blocks(input: &[u8]) -> Result<Vec<Pem>, CaError> {
 }
 
 /// Extract the first private key from PEM input as PKCS#8.
-fn key_from_pem(
-    input: &[u8],
-    passphrase: Option<&str>,
-) -> Result<PrivatePkcs8KeyDer<'static>, CaError> {
-    if String::from_utf8_lossy(input).contains("Proc-Type: 4,ENCRYPTED") {
+fn key_from_pem(input: &[u8], passphrase: Option<&str>) -> Result<SecretKey, CaError> {
+    const LEGACY: &[u8] = b"Proc-Type: 4,ENCRYPTED";
+    if input.windows(LEGACY.len()).any(|w| w == LEGACY) {
         return Err(CaError::LegacyEncryptedPem);
     }
     for block in pem_blocks(input)? {
@@ -328,7 +347,7 @@ fn key_from_pem(
             }
             _ => continue,
         };
-        return Ok(PrivatePkcs8KeyDer::from(der));
+        return Ok(secret_key(der));
     }
     Err(CaError::NoKey)
 }
@@ -366,8 +385,11 @@ const EC_CURVES: [&[u8]; 2] = [
     &[0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22],
 ];
 
-fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
+fn der_tlv(tag: u8, content: &[u8]) -> SecretBytes {
+    // Allocated once (tag, up to 9 length bytes, content): a buffer that grows leaves unwiped
+    // copies behind.
+    let mut out = Zeroizing::new(Vec::with_capacity(10 + content.len()));
+    out.push(tag);
     let len = content.len();
     if len < 0x80 {
         out.push(len as u8);
@@ -412,12 +434,12 @@ fn der_expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     }
 }
 
-fn der_seq(parts: &[&[u8]]) -> Vec<u8> {
-    der_tlv(TAG_SEQUENCE, &parts.concat())
+fn der_seq(parts: &[&[u8]]) -> SecretBytes {
+    der_tlv(TAG_SEQUENCE, &Zeroizing::new(parts.concat()))
 }
 
 /// `PrivateKeyInfo { version 0, algorithm, OCTET STRING key }`.
-fn pkcs8(algorithm: &[u8], key: &[u8]) -> Vec<u8> {
+fn pkcs8(algorithm: &[u8], key: &[u8]) -> SecretBytes {
     der_seq(&[
         &[TAG_INTEGER, 0x01, 0x00],
         algorithm,
@@ -425,26 +447,27 @@ fn pkcs8(algorithm: &[u8], key: &[u8]) -> Vec<u8> {
     ])
 }
 
-fn wrap_pkcs1_rsa(pkcs1: &[u8]) -> Vec<u8> {
+fn wrap_pkcs1_rsa(pkcs1: &[u8]) -> SecretBytes {
     pkcs8(ALG_RSA, pkcs1)
 }
 
 /// Wrap a SEC1 `ECPrivateKey` as PKCS#8. The curve comes from the key's own `[0]`
 /// parameters when present (explicit P-256/P-384 parameters are rewritten to the named
 /// curve); otherwise each supported named curve is tried.
-fn sec1_to_pkcs8(sec1: &[u8]) -> Result<PrivatePkcs8KeyDer<'static>, CaError> {
+fn sec1_to_pkcs8(sec1: &[u8]) -> Result<SecretKey, CaError> {
     if let Some(curve) = sec1_curve(sec1)? {
-        let der = PrivatePkcs8KeyDer::from(pkcs8(
+        let der = secret_key(pkcs8(
             &der_seq(&[OID_EC_PUBLIC_KEY, curve]),
             &sec1_with_curve(sec1, curve)?,
         ));
-        return KeyPair::try_from(&der)
-            .map(|_| der.clone_key())
-            .map_err(|e| CaError::Key(e.to_string()));
+        return match KeyPair::try_from(&*der) {
+            Ok(_) => Ok(der),
+            Err(e) => Err(CaError::Key(e.to_string())),
+        };
     }
     for curve in EC_CURVES {
-        let der = PrivatePkcs8KeyDer::from(pkcs8(&der_seq(&[OID_EC_PUBLIC_KEY, curve]), sec1));
-        if KeyPair::try_from(&der).is_ok() {
+        let der = secret_key(pkcs8(&der_seq(&[OID_EC_PUBLIC_KEY, curve]), sec1));
+        if KeyPair::try_from(&*der).is_ok() {
             return Ok(der);
         }
     }
@@ -572,7 +595,7 @@ fn sec1_curve(sec1: &[u8]) -> Result<Option<&'static [u8]>, CaError> {
 }
 
 /// Re-encode a SEC1 `ECPrivateKey` with `[0]` set to the named curve `curve`.
-fn sec1_with_curve(sec1: &[u8], curve: &[u8]) -> Result<Vec<u8>, CaError> {
+fn sec1_with_curve(sec1: &[u8], curve: &[u8]) -> Result<SecretBytes, CaError> {
     let malformed = || CaError::Key("malformed EC private key".into());
     let (content, _) = der_expect(sec1, TAG_SEQUENCE).ok_or_else(malformed)?;
     let (version, rest) = der_expect(content, TAG_INTEGER).ok_or_else(malformed)?;
@@ -588,24 +611,24 @@ fn sec1_with_curve(sec1: &[u8], curve: &[u8]) -> Result<Vec<u8>, CaError> {
         }
         rest = next;
     }
-    let parts: Vec<&[u8]> = out.iter().map(Vec::as_slice).collect();
+    let parts: Vec<&[u8]> = out.iter().map(|part| part.as_slice()).collect();
     Ok(der_seq(&parts))
 }
 
 /// Rewrite a PKCS#8 EC key with explicit P-256/P-384 parameters to its named curve.
 /// Keys that are not EC, or already use a named curve, are returned unchanged.
-fn normalize_pkcs8(der: Vec<u8>) -> Result<Vec<u8>, CaError> {
+fn normalize_pkcs8(der: SecretBytes) -> Result<SecretBytes, CaError> {
     let explicit = (|| {
         let (content, _) = der_expect(&der, TAG_SEQUENCE)?;
         let (_version, rest) = der_expect(content, TAG_INTEGER)?;
         let (alg, rest) = der_expect(rest, TAG_SEQUENCE)?;
         let (private, _) = der_expect(rest, TAG_OCTET_STRING)?;
         let (oid, alg_rest) = der_expect(alg, TAG_OID)?;
-        if der_tlv(TAG_OID, oid) != OID_EC_PUBLIC_KEY {
+        if der_tlv(TAG_OID, oid).as_slice() != OID_EC_PUBLIC_KEY {
             return None;
         }
         let (params, _) = der_expect(alg_rest, TAG_SEQUENCE)?;
-        Some((params.to_vec(), private.to_vec()))
+        Some((params.to_vec(), Zeroizing::new(private.to_vec())))
     })();
     let Some((params, sec1)) = explicit else {
         return Ok(der);
@@ -651,7 +674,7 @@ fn pbes2_uses_sha1_prf(encrypted: &[u8]) -> bool {
 /// Decrypt a PKCS#8 `EncryptedPrivateKeyInfo` by wrapping it in a minimal, MAC-less
 /// PKCS#12 `pkcs8ShroudedKeyBag` and letting `p12-keystore` decrypt it (it implements the
 /// same PBES2 / PKCS#12-PBE schemes used for encrypted PEM keys).
-fn decrypt_pkcs8(encrypted: &[u8], passphrase: &str) -> Result<Vec<u8>, CaError> {
+fn decrypt_pkcs8(encrypted: &[u8], passphrase: &str) -> Result<SecretBytes, CaError> {
     let bag = der_seq(&[OID_SHROUDED_KEY_BAG, &der_tlv(TAG_CONTEXT_0, encrypted)]);
     let safe_contents = der_seq(&[&bag]);
     let content_info = |inner: &[u8]| {
@@ -674,7 +697,7 @@ fn decrypt_pkcs8(encrypted: &[u8], passphrase: &str) -> Result<Vec<u8>, CaError>
         .keys
         .into_iter()
         .next()
-        .map(|k| k.key.as_der().to_vec())
+        .map(|k| Zeroizing::new(k.key.as_der().to_vec()))
         .ok_or_else(|| CaError::Decrypt("key could not be decrypted".into()))
 }
 
@@ -737,6 +760,7 @@ mod tests {
     use p12_keystore::{
         Certificate, EncryptionAlgorithm, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain,
     };
+    use std::fs;
     use time::Duration;
 
     fn p12_bytes(ca: &TestCa, password: &str, alg: EncryptionAlgorithm) -> Vec<u8> {
@@ -795,6 +819,42 @@ mod tests {
             CaMaterial::load(&missing, None),
             Err(CaError::Read { .. })
         ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ca_files_must_be_regular_and_bounded() {
+        let ca = test_ca();
+        let dir = std::env::temp_dir().join(format!("rc-ca-bounds-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (cert, big) = (dir.join("ca.pem"), dir.join("big"));
+        fs::write(&cert, &ca.cert_pem).unwrap();
+        // A sparse file: one byte over the limit without writing 16 MiB.
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_CA_FILE_SIZE + 1)
+            .unwrap();
+
+        for (path, reason) in [
+            (&big, "larger than the limit of 16777216 bytes"),
+            (&dir, "not a regular file"),
+        ] {
+            for source in [
+                CaSource::Pem {
+                    cert: path.clone(),
+                    key: cert.clone(),
+                },
+                CaSource::Pem {
+                    cert: cert.clone(),
+                    key: path.clone(),
+                },
+                CaSource::Pkcs12 { path: path.clone() },
+            ] {
+                let err = CaMaterial::load(&source, None).unwrap_err();
+                assert!(matches!(err, CaError::Read { .. }), "{err}");
+                assert!(err.to_string().contains(reason), "{err}");
+            }
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1006,7 +1066,7 @@ mod tests {
         let (_, rest) = der_expect(content, TAG_INTEGER).unwrap();
         let (_, rest) = der_expect(rest, TAG_SEQUENCE).unwrap();
         let (private, _) = der_expect(rest, TAG_OCTET_STRING).unwrap();
-        pkcs8(&der_seq(&[OID_EC_PUBLIC_KEY, explicit_params]), private)
+        pkcs8(&der_seq(&[OID_EC_PUBLIC_KEY, explicit_params]), private).to_vec()
     }
 
     fn pem(label: &str, der: &[u8]) -> String {
