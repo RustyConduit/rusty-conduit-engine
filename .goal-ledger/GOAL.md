@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0004
+- Last completed phase: phase-0005
 
 ## Execution
 - Execution mode: delegated
@@ -28,14 +28,14 @@
 - [done] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
-- [ongoing] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
+- [done] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0005 executing
-- Next role: executor
-- Next action: finish phase-0005
-- Last verified evidence: planner verified phase-0004 diff (7263b92, +1 line Cargo.lock) and re-ran verify suite (138 tests --all-features, 109 --no-default-features, PURE_RUST_CRYPTO_OK)
+- Current position: phase-0005 done
+- Next role: planner
+- Next action: review phase-0005 and continue
+- Last verified evidence: phase-0005 `## Verify` printed WORKFLOWS_OK (exit 0); actionlint not run (Docker daemon down)
 - Blockers: none
 
 ## Review
@@ -56,3 +56,4 @@
 - planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
 - phase-0004 done: AirSwitch depth and rule caps, bounded regular-file reads, userinfo-free HTTP access records, `0o600` log files, CA key and passphrase zeroization
 - planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
+- phase-0005 done: actions pinned to commit SHAs, least-privilege `ci.yml` and `release.yml` tokens, no build cache for shipped CLI binaries
