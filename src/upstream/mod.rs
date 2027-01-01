@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::net::Ipv6Addr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -350,6 +351,44 @@ pub(crate) fn host_port(host: &str, port: u16) -> String {
     } else {
         format!("{bare}:{port}")
     }
+}
+
+/// Check a target host before it is routed or written into a proxy request.
+///
+/// Accepts DNS names (underscores, trailing dots, and non-ASCII labels included) and IP
+/// literals. Rejects anything that could change the meaning of a raw `CONNECT` request:
+/// empty hosts, ASCII control characters, whitespace, `/`, `\\`, `@`, `?`, `#`, and
+/// brackets or colons that are not part of an IPv6 literal. The error never quotes the
+/// host, so it is safe to log.
+pub(crate) fn validate_target_host(host: &str) -> Result<(), &'static str> {
+    let bare = strip_brackets(host);
+    if bare.is_empty() {
+        return Err("target host is empty");
+    }
+    if bare.parse::<Ipv6Addr>().is_ok() {
+        return Ok(());
+    }
+    // Brackets were stripped, but they did not enclose an IPv6 literal.
+    if bare.len() != host.len() {
+        return Err("target host has brackets around something other than an IPv6 address");
+    }
+    let invalid = |c: char| {
+        c.is_ascii_control()
+            || c.is_whitespace()
+            || matches!(c, '/' | '\\' | '@' | '?' | '#' | '[' | ']' | ':')
+    };
+    if bare.chars().any(invalid) {
+        return Err("target host contains a forbidden character");
+    }
+    Ok(())
+}
+
+/// [`validate_target_host`] plus a non-zero port.
+pub(crate) fn validate_target(host: &str, port: u16) -> Result<(), &'static str> {
+    if port == 0 {
+        return Err("target port is 0");
+    }
+    validate_target_host(host)
 }
 
 /// A successful dial: the stream plus metadata for access logging.
@@ -851,6 +890,38 @@ impl UpstreamDialer for FailoverDialer {
     }
 }
 
+/// Hosts every target parser and dialer must refuse; shared with the protocol tests.
+#[cfg(test)]
+pub(crate) const BAD_TARGET_HOSTS: &[&str] = &[
+    "",
+    "a\r\nX-Injected: 1",
+    "a\rb",
+    "a\nb",
+    "a b",
+    " a",
+    "a\tb",
+    "a\u{a0}b",
+    "a\0b",
+    "a\u{1}b",
+    "a\u{7f}b",
+    "a/b",
+    "a\\b",
+    "user@a",
+    "a?b",
+    "a#b",
+    "a:80",
+    "1:2",
+    "[]",
+    "[a]",
+    "[10.0.0.1]",
+    "[::1",
+    "::1]",
+    "[[::1]]",
+    "a[b]",
+    "[::1]:80",
+    "[::1\r\n]",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,6 +993,30 @@ mod tests {
         assert_eq!(host_port("::1", 80), "[::1]:80");
         assert_eq!(host_port("[::1]", 80), "[::1]:80");
         assert_eq!(host_port("a.example", 443), "a.example:443");
+    }
+
+    #[test]
+    fn target_validation() {
+        for host in [
+            "example.com",
+            "example.com.",
+            "my_host-1.internal",
+            "b\u{fc}cher.example",
+            "10.0.0.1",
+            "::1",
+            "[::1]",
+            "::ffff:10.0.0.1",
+        ] {
+            assert_eq!(validate_target(host, 443), Ok(()), "{host:?}");
+            assert!(validate_target(host, 0).is_err(), "{host:?}");
+        }
+        for host in BAD_TARGET_HOSTS {
+            assert!(validate_target(host, 443).is_err(), "{host:?}");
+        }
+        for c in (0u8..=0x20).chain([0x7f]) {
+            let host = format!("a{}b", char::from(c));
+            assert!(validate_target(&host, 443).is_err(), "{host:?}");
+        }
     }
 
     #[tokio::test]

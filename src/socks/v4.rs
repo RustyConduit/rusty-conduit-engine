@@ -17,6 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::{bound_addr, Failure, Session, SocksProxy, SocksTarget, TargetHost, MAX_CSTRING_LEN};
 use crate::server::Connection;
+use crate::upstream::{validate_target, validate_target_host};
 
 pub const VERSION: u8 = 0x04;
 pub const CMD_CONNECT: u8 = 0x01;
@@ -41,7 +42,7 @@ pub enum RequestError {
     Version(u8),
     #[error("{0} exceeds {MAX_CSTRING_LEN} bytes")]
     TooLong(&'static str),
-    #[error("SOCKS4a domain name is empty or not valid UTF-8")]
+    #[error("SOCKS4a domain name or port is not valid")]
     BadDomain,
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -66,6 +67,8 @@ async fn read_cstring<R: AsyncRead + Unpin>(
 }
 
 /// Read one SOCKS4/4a request (including the version byte).
+///
+/// A malformed SOCKS4a domain, or port 0 on a `CONNECT`, is [`RequestError::BadDomain`].
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Request, RequestError> {
     let mut head = [0u8; 8];
     r.read_exact(&mut head).await?;
@@ -80,15 +83,24 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Request, Re
     let host = if socks4a {
         let raw = read_cstring(r, "SOCKS4a domain").await?;
         match String::from_utf8(raw) {
-            Ok(d) if !d.is_empty() => TargetHost::Domain(d),
-            _ => return Err(RequestError::BadDomain),
+            Ok(d) => TargetHost::Domain(d),
+            Err(_) => return Err(RequestError::BadDomain),
         }
     } else {
         TargetHost::Ip(IpAddr::V4(ip))
     };
+    let target = SocksTarget { host, port };
+    let valid = if cmd == CMD_CONNECT {
+        validate_target(&target.dial_host(), port)
+    } else {
+        validate_target_host(&target.dial_host())
+    };
+    if valid.is_err() {
+        return Err(RequestError::BadDomain);
+    }
     Ok(Request {
         cmd,
-        target: SocksTarget { host, port },
+        target,
         user_id,
         socks4a,
     })
@@ -175,6 +187,7 @@ pub(super) async fn serve(proxy: &SocksProxy, mut conn: Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::upstream::BAD_TARGET_HOSTS;
 
     fn v4_request(cmd: u8, port: u16, ip: [u8; 4], user: &[u8], domain: Option<&[u8]>) -> Vec<u8> {
         let mut req = vec![VERSION, cmd];
@@ -206,6 +219,51 @@ mod tests {
             read_request(&mut raw.as_slice()).await,
             Err(RequestError::TooLong(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_domains_and_port_zero() {
+        // A NUL ends the SOCKS4a field, so it can never be part of the domain.
+        let bad = BAD_TARGET_HOSTS.iter().filter(|h| !h.contains('\0'));
+        let bad = bad.map(|h| (h.as_bytes(), 80));
+        for (domain, port) in bad.chain([(&b"\xff"[..], 80), (b"example.com", 0), (b"::1", 0)]) {
+            let raw = v4_request(CMD_CONNECT, port, [0, 0, 0, 1], b"", Some(domain));
+            let res = read_request(&mut raw.as_slice()).await;
+            assert!(
+                matches!(res, Err(RequestError::BadDomain)),
+                "{:?}:{port}: {res:?}",
+                String::from_utf8_lossy(domain)
+            );
+        }
+        let raw = v4_request(CMD_CONNECT, 0, [10, 0, 0, 1], b"", None);
+        assert!(matches!(
+            read_request(&mut raw.as_slice()).await,
+            Err(RequestError::BadDomain)
+        ));
+    }
+
+    #[tokio::test]
+    async fn nul_ends_the_domain_and_the_rest_is_not_read_into_it() {
+        let raw = v4_request(CMD_CONNECT, 80, [0, 0, 0, 1], b"", Some(b"a\0b"));
+        let mut rest = raw.as_slice();
+        let req = read_request(&mut rest).await.unwrap();
+        assert_eq!(req.target.host, TargetHost::Domain("a".into()));
+        assert_eq!(rest, b"b\0");
+    }
+
+    #[tokio::test]
+    async fn accepts_valid_domains() {
+        for domain in [
+            "my_host-1.internal",
+            "example.com.",
+            "b\u{fc}cher.example",
+            "10.0.0.1",
+            "::1",
+        ] {
+            let raw = v4_request(CMD_CONNECT, 443, [0, 0, 0, 1], b"", Some(domain.as_bytes()));
+            let req = read_request(&mut raw.as_slice()).await.unwrap();
+            assert_eq!(req.target.host, TargetHost::Domain(domain.into()));
+        }
     }
 
     #[test]
