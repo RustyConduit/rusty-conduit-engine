@@ -1,7 +1,8 @@
 //! MITM over HTTP/2 when the origin's connection goes away under a client connection that
 //! stays open: the proxy redials the origin instead of answering `502`, resends a request
 //! only when that is safe, and asks the client to reconnect (GOAWAY) if the origin stops
-//! negotiating `h2`. `te: trailers` is forwarded end to end.
+//! negotiating `h2`. `te: trailers` is forwarded end to end. A request whose `:authority`
+//! names a host the proxy's policy refuses gets `403` and never reaches the origin.
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,6 +26,7 @@ use tokio::sync::Notify;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
+use rusty_conduit_engine::filter::HostFilter;
 use rusty_conduit_engine::http::mitm_tunnel::client_config_with_roots;
 use rusty_conduit_engine::logging::{AccessLogConfig, AccessLogger, LogFormat, LogLevel, Logger};
 use rusty_conduit_engine::mitm::ca::CaMaterial;
@@ -237,6 +239,20 @@ async fn h2_client_via_mitm(
     CancellationToken,
     tokio::task::JoinHandle<ShutdownReport>,
 ) {
+    h2_client_with_routing(origin_port, origin_ca, RoutingInput::default()).await
+}
+
+/// [`h2_client_via_mitm`] through a proxy configured with `input`.
+async fn h2_client_with_routing(
+    origin_port: u16,
+    origin_ca: CertificateDer<'static>,
+    input: RoutingInput,
+) -> (
+    hyper::client::conn::http2::SendRequest<Full<Bytes>>,
+    String,
+    CancellationToken,
+    tokio::task::JoinHandle<ShutdownReport>,
+) {
     let (mitm_cert, mitm_key, mitm_ca_der) = test_ca("Engine MITM CA");
     let mut origin_roots = RootCertStore::empty();
     origin_roots.add(origin_ca).unwrap();
@@ -249,7 +265,7 @@ async fn h2_client_via_mitm(
         upstream,
     )
     .unwrap();
-    let state = RoutingState::from_input(&RoutingInput::default(), DialerOptions::default())
+    let state = RoutingState::from_input(&input, DialerOptions::default())
         .unwrap()
         .with_connect_timeout(Duration::from_secs(3));
     let logger = Logger::with_writer(LogLevel::Quiet, Box::new(std::io::sink()));
@@ -448,6 +464,35 @@ async fn h2_relays_headers_larger_than_16k() {
         .to_str()
         .unwrap();
     assert_eq!(len, (BIG + 2).to_string());
+    token.cancel();
+    run.await.unwrap();
+}
+
+#[tokio::test]
+async fn h2_refuses_denied_authority() {
+    let mut input = RoutingInput::default();
+    input.filter = Some(HostFilter::Block(vec!["blocked.example".parse().unwrap()]));
+    // This rule cannot match the CONNECT target, so the tunnel stays HTTP/2.
+    input.routing = toml::from_str(
+        r#"
+        default = "direct"
+        [[rules]]
+        host = "named.example"
+        keyword = "/secret"
+        target = "block"
+        "#,
+    )
+    .unwrap();
+    let (port, ca, seen) = spawn_origin(Origin::DropOnSecond).await;
+    let (mut sender, url, token, run) = h2_client_with_routing(port, ca, input).await;
+    for refused in ["https://blocked.example/", "https://named.example/secret"] {
+        let (status, _, _, body) = send(&mut sender, get(refused)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}: {body:?}");
+    }
+    assert_eq!(seen.requests.load(Ordering::SeqCst), 0);
+    // The same client connection still serves the target.
+    let (status, _, proto, _) = send(&mut sender, get(&url)).await;
+    assert_eq!((status, proto.as_str()), (StatusCode::OK, "h2"));
     token.cancel();
     run.await.unwrap();
 }

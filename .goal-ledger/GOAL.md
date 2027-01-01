@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0001
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
@@ -25,17 +25,17 @@
 
 ## Phases
 - [done] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
-- [ongoing] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
+- [done] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [todo] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [todo] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [todo] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0002 executing
-- Next role: executor
-- Next action: finish phase-0002
-- Last verified evidence: phase-0001 diff reviewed and verify suite re-run (26 tests passed on default and --no-default-features, clippy/fmt clean)
+- Current position: phase-0002 done
+- Next role: planner
+- Next action: review phase-0002 and continue
+- Last verified evidence: phase-0002 `## Verify` block and the full CI check list exit 0
 - Blockers: none
 
 ## Review
@@ -50,3 +50,4 @@
 - began execution; delegated phase-0001 to herdr-subagent claude (opus, effort=high)
 - phase-0001 code complete and tested; escalated because two `## Verify` commands are not valid cargo syntax
 - planner accepted phase-0001 (fixed `--` verify syntax in phases 1, 3, 4; added `InvalidInput` failover guard to phase-0003; approved port-0 rejection on CONNECT only) and delegated phase-0002 to herdr-subagent claude (opus, effort=high)
+- phase-0002 done: SNI and decrypted-host policy checks, `AllowInsecureHosts` pinned to the `CONNECT` host, MITM HTTP/1.1 header timeout
