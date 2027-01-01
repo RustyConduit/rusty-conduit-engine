@@ -4,7 +4,7 @@
 - Goal ID: 20270101-engine-zero-ux-security
 - Outcome: Patch all verified zero-UX-impact security vulnerabilities and hardening gaps in `rusty-conduit-engine` (F-14, F-15, F-21, F-22, F-07, F-25, F-26, F-28, F-29, F-30, F-08) with regression tests and updated documentation.
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
-- Goal status: approved
+- Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: none
 
@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: approved on goal/20270101-engine-zero-ux-security
-- Next role: planner
-- Next action: begin execution and delegate phase-0001
-- Last verified evidence: validate_goal_ledger.py passed (6 phases, 0 warnings)
+- Current position: phase-0001 delegated
+- Next role: executor
+- Next action: execute phase-0001
+- Last verified evidence: goal-ledger(approve) committed on goal/20270101-engine-zero-ux-security
 - Blockers: none
 
 ## Review
@@ -47,3 +47,4 @@
 ## Log
 - created ledger with 6 phases
 - user approved Gates A-C; created isolated branch goal/20270101-engine-zero-ux-security from main@cb856d178f1ce2fed88f91a29e070591258d8852
+- began execution; delegated phase-0001 to herdr-subagent claude (opus, effort=high)
