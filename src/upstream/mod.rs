@@ -696,15 +696,25 @@ impl ProfileRegistry {
     }
 }
 
+/// Whether a dial error is about the target or a policy rather than the profile's health:
+/// another entry must not be tried (it could bypass the refusal) and no cooldown applies.
+fn stops_failover(e: &io::Error) -> bool {
+    is_route_blocked(e)
+        || crate::filter::is_access_denied(e)
+        || e.kind() == io::ErrorKind::InvalidInput
+}
+
 /// Tries an ordered chain of dialers until one connects.
 ///
 /// Each attempt is bounded by the dial timeout. A failure advances to the next entry
-/// (logged at `DEBUG`), except [`RouteBlocked`], which stops the chain immediately. Failover
-/// happens only while connecting: once a stream is returned the chain is done.
+/// (logged at `DEBUG`), except [`RouteBlocked`], a destination-filter denial, and an invalid
+/// target ([`io::ErrorKind::InvalidInput`]), which stop the chain immediately and are
+/// returned unchanged. Failover happens only while connecting: once a stream is returned the
+/// chain is done.
 ///
 /// Chains built by [`ProfileRegistry::chain`] also apply the registry's passive failover
-/// cooldown: a profile whose dial failed (connect error or timeout, never [`RouteBlocked`]
-/// or access denial) is skipped by multi-target chains until the cooldown elapses; then a
+/// cooldown: a profile whose dial failed (connect error or timeout, never an error that
+/// stops the chain) is skipped by multi-target chains until the cooldown elapses; then a
 /// single connection claims the probe and a success clears the mark. Single-target chains
 /// never skip, and when every entry is cooling down all are still tried in order.
 #[derive(Clone)]
@@ -841,11 +851,9 @@ impl FailoverDialer {
                         attempt,
                     });
                 }
-                Err(e) if is_route_blocked(&e) => return Err(e),
+                Err(e) if stops_failover(&e) => return Err(e),
                 Err(e) => {
-                    if !crate::filter::is_access_denied(&e) {
-                        self.record(attempt, false);
-                    }
+                    self.record(attempt, false);
                     if let Some(logger) = &self.logger {
                         log_debug!(
                             logger,
@@ -1303,6 +1311,63 @@ mod tests {
         let out = dial_profile(&reg, &["vpn", "ssh"]).await.unwrap();
         assert_eq!((out.profile.as_str(), out.attempt), ("ssh", 1));
         assert_eq!((vpn.calls(), ssh.calls()), (2, 2));
+    }
+
+    /// Fails every dial with the error built by `.0`.
+    struct ErrDialer(fn() -> io::Error);
+
+    impl UpstreamDialer for ErrDialer {
+        fn connect(&self, _host: &str, _port: u16, _timeout: Duration) -> DialFuture<'_> {
+            let err = (self.0)();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn redacted_upstream(&self) -> String {
+            "external:err".to_string()
+        }
+    }
+
+    #[tokio::test]
+    async fn denied_and_invalid_targets_stop_the_chain_without_cooldown() {
+        let denied: fn() -> io::Error =
+            || crate::filter::access_denied_error(crate::filter::AccessDenied("no".into()));
+        let invalid: fn() -> io::Error = || io::Error::new(io::ErrorKind::InvalidInput, "bad");
+        for (make, is_denied) in [(denied, true), (invalid, false)] {
+            let next = CountingDialer::new(false);
+            let mut reg = cooldown_registry(Duration::from_secs(60), &[("next", next.clone())]);
+            reg.insert("first", Arc::new(ErrDialer(make)));
+            // Twice: a recorded cooldown would make the second dial skip to `next`.
+            for _ in 0..2 {
+                let err = dial_profile(&reg, &["first", "next"]).await.unwrap_err();
+                assert_eq!(crate::filter::is_access_denied(&err), is_denied);
+                assert_eq!(err.kind(), make().kind());
+                assert_eq!(err.to_string(), make().to_string());
+            }
+            assert_eq!(next.calls(), 0);
+            assert_eq!(reg.health["first"].load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_dns_to_blocked_ip_does_not_fail_over() {
+        let filter = crate::filter::HostFilter::Block(vec![
+            "127.0.0.0/8".parse().unwrap(),
+            "::1".parse().unwrap(),
+        ]);
+        let next = CountingDialer::new(false);
+        let mut reg = cooldown_registry(Duration::from_secs(60), &[("next", next.clone())]);
+        reg.insert(
+            "direct",
+            Arc::new(DirectDialer::new().with_filter(Arc::new(filter))),
+        );
+        let err = reg
+            .chain(&["direct", "next"])
+            .unwrap()
+            .dial("localhost", 80, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(crate::filter::is_access_denied(&err), "{err}");
+        assert_eq!(next.calls(), 0);
     }
 
     #[tokio::test]
