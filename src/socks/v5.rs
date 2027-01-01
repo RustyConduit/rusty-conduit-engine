@@ -21,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{bound_addr, Failure, Session, SocksProxy, SocksTarget, TargetHost};
 use crate::server::Connection;
+use crate::upstream::{validate_target, validate_target_host};
 
 pub const VERSION: u8 = 0x05;
 pub const METHOD_NO_AUTH: u8 = 0x00;
@@ -40,7 +41,7 @@ pub enum RequestError {
     Version(u8),
     #[error("address type 0x{0:02x} not supported")]
     AddressType(u8),
-    #[error("domain name is empty or not valid UTF-8")]
+    #[error("domain name or port is not valid")]
     BadDomain,
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -66,6 +67,10 @@ pub async fn read_greeting<R: AsyncRead + Unpin>(r: &mut R) -> Result<bool, Requ
 }
 
 /// Read a request. On [`RequestError::AddressType`] the command byte is returned alongside.
+///
+/// A malformed domain, or port 0 on a `CONNECT`, is [`RequestError::BadDomain`]. Port 0 is
+/// left alone for the other commands (it is normal in `UDP ASSOCIATE`), so they still get
+/// their "command not supported" reply.
 pub async fn read_request<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> Result<Request, (Option<u8>, RequestError)> {
@@ -94,17 +99,23 @@ pub async fn read_request<R: AsyncRead + Unpin>(
             let mut d = vec![0u8; usize::from(len)];
             r.read_exact(&mut d).await.map_err(wrap)?;
             match String::from_utf8(d) {
-                Ok(d) if !d.is_empty() => TargetHost::Domain(d),
-                _ => return Err((Some(cmd), RequestError::BadDomain)),
+                Ok(d) => TargetHost::Domain(d),
+                Err(_) => return Err((Some(cmd), RequestError::BadDomain)),
             }
         }
         other => return Err((Some(cmd), RequestError::AddressType(other))),
     };
     let port = r.read_u16().await.map_err(wrap)?;
-    Ok(Request {
-        cmd,
-        target: SocksTarget { host, port },
-    })
+    let target = SocksTarget { host, port };
+    let valid = if cmd == CMD_CONNECT {
+        validate_target(&target.dial_host(), port)
+    } else {
+        validate_target_host(&target.dial_host())
+    };
+    if valid.is_err() {
+        return Err((Some(cmd), RequestError::BadDomain));
+    }
+    Ok(Request { cmd, target })
 }
 
 /// Encode a reply with the given `REP` code and bound address (`0.0.0.0:0` if `None`).
@@ -227,6 +238,7 @@ pub(super) async fn serve(proxy: &SocksProxy, mut conn: Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::upstream::BAD_TARGET_HOSTS;
 
     #[tokio::test]
     async fn parses_requests_for_every_address_type() {
@@ -251,6 +263,56 @@ mod tests {
             read_request(&mut raw.as_slice()).await,
             Err((Some(1), RequestError::AddressType(9)))
         ));
+    }
+
+    fn domain_request(cmd: u8, domain: &[u8], port: u16) -> Vec<u8> {
+        let mut raw = vec![5, cmd, 0, ATYP_DOMAIN, u8::try_from(domain.len()).unwrap()];
+        raw.extend_from_slice(domain);
+        raw.extend_from_slice(&port.to_be_bytes());
+        raw
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_domains_and_port_zero() {
+        let bad = BAD_TARGET_HOSTS.iter().map(|h| (h.as_bytes(), 80));
+        for (domain, port) in bad.chain([(&b"\xff"[..], 80), (b"example.com", 0), (b"::1", 0)]) {
+            let raw = domain_request(CMD_CONNECT, domain, port);
+            let res = read_request(&mut raw.as_slice()).await;
+            assert!(
+                matches!(res, Err((Some(CMD_CONNECT), RequestError::BadDomain))),
+                "{:?}:{port}: {res:?}",
+                String::from_utf8_lossy(domain)
+            );
+        }
+        let v4 = [5, 1, 0, ATYP_IPV4, 127, 0, 0, 1, 0, 0];
+        let mut v6 = vec![5, 1, 0, ATYP_IPV6];
+        v6.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        v6.extend_from_slice(&[0, 0]);
+        for raw in [&v4[..], &v6[..]] {
+            assert!(matches!(
+                read_request(&mut &raw[..]).await,
+                Err((Some(CMD_CONNECT), RequestError::BadDomain))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_valid_domains_and_unsupported_commands_with_port_zero() {
+        for domain in [
+            "my_host-1.internal",
+            "example.com.",
+            "b\u{fc}cher.example",
+            "10.0.0.1",
+            "::1",
+        ] {
+            let raw = domain_request(CMD_CONNECT, domain.as_bytes(), 443);
+            let req = read_request(&mut raw.as_slice()).await.unwrap();
+            assert_eq!(req.target.host, TargetHost::Domain(domain.into()));
+        }
+        // Clients send 0.0.0.0:0 here; `serve` must still answer 0x07.
+        let raw = [5, CMD_UDP_ASSOCIATE, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0];
+        let req = read_request(&mut raw.as_slice()).await.unwrap();
+        assert_eq!(req.cmd, CMD_UDP_ASSOCIATE);
     }
 
     #[tokio::test]

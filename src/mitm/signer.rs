@@ -20,6 +20,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
 use time::OffsetDateTime;
+use zeroize::Zeroizing;
 
 use super::ca::{CaError, CaMaterial};
 
@@ -137,7 +138,9 @@ impl LeafSigner {
             .signed_by(&leaf_key, &self.issuer)
             .map_err(|e| err(e.to_string()))?;
 
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let leaf_der = Zeroizing::new(leaf_key.serialize_der());
+        // The provider takes an owned key; rustls' `ring` provider wipes that copy itself.
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_der.to_vec()));
         let signing_key = self
             .provider
             .key_provider

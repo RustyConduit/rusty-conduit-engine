@@ -19,7 +19,10 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 
-use super::{host_port, strip_brackets, with_timeout, DialFuture, UpstreamDialer, UpstreamStream};
+use super::{
+    host_port, strip_brackets, validate_target, with_timeout, DialFuture, UpstreamDialer,
+    UpstreamStream,
+};
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
 
 /// Largest `CONNECT` response header block accepted from a proxy.
@@ -230,8 +233,11 @@ impl HttpConnectDialer {
 
 impl UpstreamDialer for HttpConnectDialer {
     fn connect(&self, host: &str, port: u16, timeout: Duration) -> DialFuture<'_> {
-        let target = host_port(host, port);
+        // Checked before the proxy is contacted: the target is written verbatim next to
+        // `Proxy-Authorization`.
+        let target = validate_target(host, port).map(|()| host_port(host, port));
         Box::pin(async move {
+            let target = target.map_err(invalid_target)?;
             let upstream = self.redacted_upstream();
             with_timeout(
                 || format!("CONNECT {target} via {upstream}"),
@@ -261,8 +267,33 @@ impl UpstreamDialer for HttpConnectDialer {
     }
 }
 
+/// An [`io::ErrorKind::InvalidInput`] error for a target that must not be sent.
+fn invalid_target(reason: &'static str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("refusing CONNECT: {reason}"),
+    )
+}
+
+/// Check a `host:port` authority (IPv6 literals bracketed).
+fn validate_authority(target: &str) -> Result<(), &'static str> {
+    let (host, port) = target.rsplit_once(':').ok_or("target has no port")?;
+    if host.contains(':') && !host.starts_with('[') {
+        return Err("target has an IPv6 address without brackets");
+    }
+    // `u16::from_str` also accepts a leading `+`.
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("target port is not a number");
+    }
+    let port = port.parse().map_err(|_| "target port is out of range")?;
+    validate_target(host, port)
+}
+
 /// Send `CONNECT target` on `stream` and read the response headers. Returns any bytes read
 /// past the terminating `\r\n\r\n`. Errors never include the authorization header.
+///
+/// `target` must be `host:port` with a non-zero port and IPv6 literals in brackets;
+/// anything else fails with [`io::ErrorKind::InvalidInput`] before a byte is written.
 pub async fn connect_tunnel<S>(
     stream: &mut S,
     target: &str,
@@ -272,6 +303,7 @@ pub async fn connect_tunnel<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    validate_authority(target).map_err(invalid_target)?;
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if let Some(auth) = authorization {
         req.push_str("Proxy-Authorization: ");
@@ -339,6 +371,7 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::upstream::BAD_TARGET_HOSTS;
 
     async fn run(reply: &'static [u8], auth: Option<&str>) -> (io::Result<Vec<u8>>, String) {
         let (mut client, mut server) = tokio::io::duplex(4096);
@@ -381,6 +414,78 @@ mod tests {
         assert!(msg.contains("407") && !msg.contains("c2VjcmV0"), "{msg}");
         let (res, _) = run(b"garbage\r\n\r\n", None).await;
         assert_eq!(res.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn dialer_refuses_bad_targets_without_contacting_the_proxy() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dialer = HttpConnectDialer::http("127.0.0.1", port)
+            .with_credentials(Some(("alice".into(), "pw".into())));
+        let bad = BAD_TARGET_HOSTS.iter().map(|h| (*h, 443));
+        for (host, port) in bad.chain([("a.example", 0), ("10.0.0.1", 0), ("::1", 0)]) {
+            let err = dialer
+                .connect(host, port, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{host:?}:{port}");
+        }
+        let accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(accepted.is_err(), "the proxy was contacted");
+    }
+
+    #[tokio::test]
+    async fn dialer_still_connects_to_valid_targets() {
+        for (host, line) in [
+            ("my_host.example.", "CONNECT my_host.example.:443 HTTP/1.1"),
+            ("10.0.0.1", "CONNECT 10.0.0.1:443 HTTP/1.1"),
+            ("::1", "CONNECT [::1]:443 HTTP/1.1"),
+            ("[::1]", "CONNECT [::1]:443 HTTP/1.1"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let proxy = tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                while find_header_end(&buf).is_none() {
+                    assert_ne!(s.read_buf(&mut buf).await.unwrap(), 0);
+                }
+                s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                String::from_utf8(buf).unwrap()
+            });
+            HttpConnectDialer::http("127.0.0.1", port)
+                .connect(host, 443, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let req = proxy.await.unwrap();
+            assert_eq!(req.lines().next(), Some(line));
+        }
+    }
+
+    #[tokio::test]
+    async fn tunnel_refuses_bad_targets_without_sending_a_request() {
+        let bad = BAD_TARGET_HOSTS.iter().map(|h| format!("{h}:443"));
+        let malformed = [
+            "a.example",
+            "a.example:",
+            "a.example:0",
+            "a.example:+80",
+            "a.example:65536",
+            "a.example:80\r\nX-Injected: 1",
+            "[::1]:0",
+            "::1:443",
+        ];
+        for target in bad.chain(malformed.map(String::from)) {
+            let (mut client, mut server) = tokio::io::duplex(4096);
+            let err = connect_tunnel(&mut client, &target, Some("Basic c2VjcmV0"), "http://p:1")
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
+            drop(client);
+            let mut sent = Vec::new();
+            server.read_to_end(&mut sent).await.unwrap();
+            assert!(sent.is_empty(), "{target:?} sent {sent:?}");
+        }
     }
 
     #[test]

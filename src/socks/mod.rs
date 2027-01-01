@@ -16,7 +16,9 @@
 //! An optional [`RelayGuard`] can be installed with [`SocksProxy::with_guard`]. After the
 //! SOCKS handshake succeeds and the upstream is connected, upstream → client bytes flow
 //! immediately (server-speaks-first protocols are never delayed), but the **first**
-//! client → upstream chunk is passed to [`RelayGuard::inspect`] before being forwarded. A
+//! client → upstream chunk is passed to [`RelayGuard::inspect`] before being forwarded. While
+//! [`RelayGuard::needs_more`] says that chunk is too short to judge, further client bytes are
+//! added to it for a short, bounded time; upstream → client bytes keep flowing meanwhile. A
 //! [`GuardVerdict::Block`] closes both sockets without forwarding it and records the
 //! verdict's status label. Afterwards the relay switches to plain bidirectional copying.
 //!
@@ -55,6 +57,9 @@ pub(crate) const MAX_CSTRING_LEN: usize = 255;
 /// Size of the buffers used while waiting for the first client chunk under a guard.
 const GUARD_BUF_SIZE: usize = 16 * 1024;
 
+/// How long after the first client byte a guard may keep asking for more bytes.
+const GUARD_MORE_TIMEOUT: Duration = Duration::from_millis(200);
+
 /// Decision returned by a [`RelayGuard`] for the first client → upstream chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardVerdict {
@@ -66,7 +71,17 @@ pub enum GuardVerdict {
 
 /// Inspector for the first client → upstream payload chunk of a SOCKS session.
 pub trait RelayGuard: Send + Sync + 'static {
+    /// Judge the first client bytes. Called once per session, with everything collected.
     fn inspect(&self, target: &SocksTarget, first_chunk: &[u8]) -> GuardVerdict;
+
+    /// Whether `chunk` (all client bytes so far, never empty) is too short to judge. The relay
+    /// then waits for more client bytes before calling [`inspect`](Self::inspect), until this
+    /// returns `false`, the client stops sending, 200 ms have passed since its first byte, or
+    /// 16 KiB are collected. Return `true` only for prefixes of what the guard looks for: the
+    /// client's bytes are held back meanwhile. The default never waits.
+    fn needs_more(&self, _target: &SocksTarget, _chunk: &[u8]) -> bool {
+        false
+    }
 }
 
 /// Destination host of a SOCKS request.
@@ -415,7 +430,9 @@ impl SocksProxy {
 }
 
 /// Forward upstream → client data while waiting for the first client chunk, then ask the
-/// guard about it. Allowed chunks are written upstream before returning.
+/// guard about it. The chunk grows while [`RelayGuard::needs_more`] asks for it, bounded by
+/// [`GUARD_MORE_TIMEOUT`] and [`GUARD_BUF_SIZE`]. Allowed chunks are written upstream before
+/// returning.
 async fn guarded_first_chunk<C, U>(
     client: &mut C,
     upstream: &mut U,
@@ -428,22 +445,28 @@ where
 {
     let mut cbuf = vec![0u8; GUARD_BUF_SIZE];
     let mut ubuf = vec![0u8; GUARD_BUF_SIZE];
+    let mut filled = 0;
     let mut upstream_eof = false;
+    // Armed by the first client byte.
+    let deadline = tokio::time::sleep(GUARD_MORE_TIMEOUT);
+    tokio::pin!(deadline);
     loop {
-        tokio::select! {
-            n = client.read(&mut cbuf) => {
+        let complete = tokio::select! {
+            n = client.read(&mut cbuf[filled..]) => {
                 let n = n?;
-                if n == 0 {
-                    // Client half-closed without sending data: nothing to inspect.
-                    return Ok(GuardVerdict::Allow);
+                if filled == 0 {
+                    if n == 0 {
+                        // Client half-closed without sending data: nothing to inspect.
+                        return Ok(GuardVerdict::Allow);
+                    }
+                    deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + GUARD_MORE_TIMEOUT);
                 }
-                let chunk = &cbuf[..n];
-                let verdict = guard.inspect(target, chunk);
-                if verdict == GuardVerdict::Allow {
-                    upstream.write_all(chunk).await?;
-                }
-                return Ok(verdict);
+                filled += n;
+                n == 0 || filled == cbuf.len() || !guard.needs_more(target, &cbuf[..filled])
             }
+            () = &mut deadline, if filled > 0 => true,
             n = upstream.read(&mut ubuf), if !upstream_eof => {
                 let n = n?;
                 if n == 0 {
@@ -452,7 +475,16 @@ where
                 } else {
                     client.write_all(&ubuf[..n]).await?;
                 }
+                false
             }
+        };
+        if complete {
+            let chunk = &cbuf[..filled];
+            let verdict = guard.inspect(target, chunk);
+            if verdict == GuardVerdict::Allow {
+                upstream.write_all(chunk).await?;
+            }
+            return Ok(verdict);
         }
     }
 }

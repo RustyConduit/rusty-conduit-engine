@@ -10,7 +10,8 @@ Owns code under `src/router/`. The serde routing/profile model, `RoutingState` s
 - A `Router` is compiled once from a validated `RoutingInput` (at startup and on every hot-reload) and is immutable afterwards.
 - Routing order: global filter first (denial returns `AccessDenied`), then the blocklists (`RoutingInput::blocklists`, same denial type, read from the lists' current contents), then table selection (`[routing.http]`/`[routing.socks]` split tables, else unified `[routing]`), then rules strictly top to bottom, then the table default. Split-table fallback follows the `inherit` rules documented in `mod.rs`.
 - Within a rule: AND across fields, OR within a field.
-- Wildcard semantics follow AirSwitch / SwitchyOmega. `bypass` uses Chromium bypass-list syntax.
+- Wildcard semantics follow AirSwitch / SwitchyOmega. `bypass` uses Chromium bypass-list syntax; `<local>` matches `127.0.0.1`, `::1`, and dot-less hostnames, never another IP literal.
+- IPv4-mapped IPv6 addresses (literals and DNS answers) are converted to IPv4 before rules are matched. `IpNet::contains` itself accepts either form.
 - IP/CIDR conditions never do DNS lookups unless `resolve_dns` is on. Even then, look up lazily, at most once per decision. The engines avoid the blocking lookup: when `Router::needs_dns` is true they resolve asynchronously first (`resolve_route_async` in ../routing.rs, never cached) and route with `Router::route_with_ips`, which never performs DNS itself.
 - `Router::host_may_match_url_rules` must stay conservative: it may answer `true` for a host no URL rule matches, never `false` for one that some URL rule could match. It never resolves DNS.
 - Regex-based conditions (`host_regex`, `url_regex`, `host_wildcard`, `url_wildcard`, wildcard `bypass`) need the `routing` cargo feature. Without it they must fail at compile time with an error naming the feature, and every other condition must keep working.

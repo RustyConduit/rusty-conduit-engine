@@ -335,6 +335,7 @@ impl RequestCtx {
         let (client, shutdown) = (self.peer, self.shutdown.clone());
         let (access, logger) = (self.proxy.access.clone(), self.proxy.logger.clone());
         let error_page = self.proxy.error_page.clone();
+        let header_read_timeout = self.proxy.header_read_timeout;
         self.tasks.spawn(async move {
             match hyper::upgrade::on(req).await {
                 Ok(upgraded) => {
@@ -349,6 +350,7 @@ impl RequestCtx {
                         route,
                         live,
                         error_page,
+                        header_read_timeout,
                     })
                     .await
                 }

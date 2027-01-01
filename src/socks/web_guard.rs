@@ -7,11 +7,15 @@
 //! client → upstream chunk to [`WebGuard::inspect`]. It is blocked when it is:
 //!
 //! * **plaintext HTTP** — starts with `GET `, `POST `, `HEAD `, `PUT `, `DELETE `,
-//!   `OPTIONS `, `PATCH `, `CONNECT `, or `TRACE `; or
+//!   `OPTIONS `, `PATCH `, `CONNECT `, `TRACE `, or `PRI ` (the HTTP/2 preface, `h2c`); or
 //! * **HTTPS** — a TLS handshake record (`0x16 0x03 …`) carrying a `ClientHello` (`0x01`)
 //!   that either advertises an HTTP ALPN protocol (`http/1.1` or `h2`), or targets port
 //!   `443` without advertising any non-HTTP ALPN protocol (no ALPN, or a `ClientHello` too
 //!   fragmented to read the extensions from).
+//!
+//! A first chunk that is only the beginning of such a request line or TLS record (a client
+//! sending a few bytes at a time) is held back until enough has arrived to tell
+//! ([`RelayGuard::needs_more`], at most 200 ms).
 //!
 //! Blocked sessions are closed without forwarding the chunk and logged with
 //! `status=blocked_web_in_mitm`. Everything else is forwarded unchanged.
@@ -22,7 +26,7 @@ use super::{GuardVerdict, RelayGuard, SocksTarget};
 pub const BLOCKED_STATUS: &str = "blocked_web_in_mitm";
 
 /// Plaintext HTTP request-line prefixes.
-pub const HTTP_METHOD_PREFIXES: [&[u8]; 9] = [
+pub const HTTP_METHOD_PREFIXES: [&[u8]; 10] = [
     b"GET ",
     b"POST ",
     b"HEAD ",
@@ -32,6 +36,7 @@ pub const HTTP_METHOD_PREFIXES: [&[u8]; 9] = [
     b"PATCH ",
     b"CONNECT ",
     b"TRACE ",
+    b"PRI ",
 ];
 
 /// ALPN protocol IDs treated as web traffic.
@@ -53,6 +58,10 @@ impl RelayGuard for WebGuard {
         } else {
             GuardVerdict::Allow
         }
+    }
+
+    fn needs_more(&self, _target: &SocksTarget, chunk: &[u8]) -> bool {
+        is_partial_http_method(chunk) || is_partial_client_hello_record(chunk)
     }
 }
 
@@ -76,6 +85,32 @@ pub fn is_plain_http(chunk: &[u8]) -> bool {
     HTTP_METHOD_PREFIXES.iter().any(|m| chunk.starts_with(m))
 }
 
+/// A proper prefix of one of [`HTTP_METHOD_PREFIXES`].
+fn is_partial_http_method(chunk: &[u8]) -> bool {
+    HTTP_METHOD_PREFIXES
+        .iter()
+        .any(|m| chunk.len() < m.len() && m.starts_with(chunk))
+}
+
+/// Every byte present fits a TLS handshake record (type `0x16`, legacy version `0x03 0x0?`,
+/// 2-byte length) that starts with a `ClientHello` (`0x01`).
+fn starts_client_hello(chunk: &[u8]) -> bool {
+    chunk.first() == Some(&0x16)
+        && chunk.get(1).is_none_or(|b| *b == 0x03)
+        && chunk.get(5).is_none_or(|b| *b == 0x01)
+}
+
+/// A `ClientHello` record that has not arrived completely.
+fn is_partial_client_hello_record(chunk: &[u8]) -> bool {
+    starts_client_hello(chunk)
+        && match chunk {
+            [_, _, _, hi, lo, body @ ..] => {
+                body.len() < usize::from(u16::from_be_bytes([*hi, *lo]))
+            }
+            _ => true,
+        }
+}
+
 /// Result of looking for a TLS `ClientHello` at the start of a chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsHello {
@@ -83,17 +118,17 @@ pub enum TlsHello {
     NotClientHello,
     /// A `ClientHello`; `alpn` is `None` when it has no ALPN extension.
     ClientHello { alpn: Option<Vec<Vec<u8>>> },
-    /// A `ClientHello` whose extensions are cut off or malformed.
+    /// A `ClientHello` whose extensions are cut off or malformed, or a chunk of 1 to 5 bytes
+    /// that can still become one.
     Truncated,
 }
 
 /// Parse the leading TLS record of `chunk` far enough to read the ALPN extension.
 pub fn parse_client_hello(chunk: &[u8]) -> TlsHello {
-    // Record header: type 0x16 (handshake), legacy version 0x03 0x0?, length.
-    if chunk.len() < 6 || chunk[0] != 0x16 || chunk[1] != 0x03 || chunk[5] != 0x01 {
+    if !starts_client_hello(chunk) {
         return TlsHello::NotClientHello;
     }
-    match read_hello(&chunk[5..]) {
+    match chunk.get(5..).and_then(read_hello) {
         Some(alpn) => TlsHello::ClientHello { alpn },
         None => TlsHello::Truncated,
     }
@@ -209,7 +244,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::client_hello;
     use super::*;
-    use crate::socks::{guarded_first_chunk, TargetHost};
+    use crate::socks::{guarded_first_chunk, TargetHost, GUARD_MORE_TIMEOUT};
 
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -350,5 +385,205 @@ mod tests {
         let mut fwd = [0u8; 16];
         upstream_peer.read_exact(&mut fwd).await.unwrap();
         assert_eq!(&fwd, b"SSH-2.0-client\r\n");
+    }
+
+    #[test]
+    fn partial_client_hello_prefixes_are_truncated() {
+        let hello = client_hello(Some("a.example"), Some(&[b"http/1.1"]));
+        for n in 1..hello.len() {
+            assert!(WebGuard.needs_more(&target(8443), &hello[..n]), "{n}");
+        }
+        for n in 1..6 {
+            assert_eq!(parse_client_hello(&hello[..n]), TlsHello::Truncated, "{n}");
+            assert!(blocked(443, &hello[..n]), "{n}");
+            assert!(!blocked(8443, &hello[..n]), "{n}");
+        }
+        assert!(!WebGuard.needs_more(&target(8443), &hello));
+        for other in [&b""[..], b"\x17", b"\x16\x02", b"\x16\xfe\xfd"] {
+            assert_eq!(parse_client_hello(other), TlsHello::NotClientHello);
+        }
+    }
+
+    #[test]
+    fn waits_only_for_web_prefixes() {
+        let more = |chunk: &[u8]| WebGuard.needs_more(&target(22), chunk);
+        for m in HTTP_METHOD_PREFIXES {
+            for n in 1..m.len() {
+                assert!(more(&m[..n]), "{}", String::from_utf8_lossy(&m[..n]));
+            }
+            assert!(!more(m));
+        }
+        for other in [
+            &b"S"[..],
+            b"SSH-2.0-OpenSSH_9.6\r\n",
+            b"EHLO x\r\n",
+            b"GETX",
+            b"get",
+            b"\0\0\0\x08",
+            b"\x17\x03\x03",
+            b"\x16\x02",
+            b"\x16\x03\x01\x00\x20\x02",
+        ] {
+            assert!(!more(other), "{other:?}");
+        }
+    }
+
+    /// Run the guard over `pieces`, sent one by one. Returns the verdict
+    /// and the bytes that reached the upstream.
+    async fn run_pieces(port: u16, pieces: &[&[u8]]) -> (GuardVerdict, Vec<u8>) {
+        // The pause after each piece lets the guard read it on its own.
+        let size = pieces.iter().map(|p| p.len()).max().unwrap();
+        let (mut client, mut client_peer) = tokio::io::duplex(size);
+        let (mut upstream, mut upstream_peer) = tokio::io::duplex(64 * 1024);
+        let target = target(port);
+        let relay = async {
+            let v = guarded_first_chunk(&mut client, &mut upstream, &WebGuard, &target).await;
+            // Unblocks a peer that is still writing, and ends the upstream side.
+            drop((client, upstream));
+            v.unwrap()
+        };
+        let peer = async {
+            for piece in pieces {
+                if client_peer.write_all(piece).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            client_peer
+        };
+        let (verdict, _peer) = tokio::join!(relay, peer);
+        let mut seen = Vec::new();
+        upstream_peer.read_to_end(&mut seen).await.unwrap();
+        (verdict, seen)
+    }
+
+    fn block_verdict() -> GuardVerdict {
+        GuardVerdict::Block {
+            status: BLOCKED_STATUS.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_http_is_blocked() {
+        for req in [
+            &b"GET / HTTP/1.1\r\n\r\n"[..],
+            b"OPTIONS * HTTP/1.1\r\n\r\n",
+            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+        ] {
+            let bytes: Vec<&[u8]> = req.chunks(1).collect();
+            for pieces in [&bytes[..], &[req]] {
+                let (verdict, seen) = run_pieces(8080, pieces).await;
+                assert_eq!(verdict, block_verdict());
+                assert!(seen.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_client_hello_is_blocked_on_any_port() {
+        let hello = client_hello(Some("a.example"), Some(&[b"http/1.1"]));
+        for port in [443, 8443] {
+            for n in 1..=5 {
+                let (verdict, seen) = run_pieces(port, &[&hello[..n], &hello[n..]]).await;
+                assert_eq!(verdict, block_verdict(), "{port} {n}");
+                assert!(seen.is_empty());
+            }
+            let (head, tail) = hello.split_at(5);
+            let mut pieces: Vec<&[u8]> = head.chunks(1).collect();
+            pieces.extend(tail.chunks(40));
+            assert_eq!(run_pieces(port, &pieces).await.0, block_verdict());
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_non_web_hello_is_forwarded_whole() {
+        let hello = client_hello(Some("a.example"), Some(&[b"imap"]));
+        let (verdict, seen) = run_pieces(443, &[&hello[..3], &hello[3..]]).await;
+        assert_eq!(verdict, GuardVerdict::Allow);
+        assert_eq!(seen, hello);
+    }
+
+    #[tokio::test]
+    async fn stalled_prefix_is_judged_after_the_deadline() {
+        for (port, sent, verdict) in [
+            (23, &b"GE"[..], GuardVerdict::Allow),
+            (8443, b"\x16\x03", GuardVerdict::Allow),
+            (443, b"\x16\x03", block_verdict()),
+        ] {
+            let (mut client, mut client_peer) = tokio::io::duplex(64);
+            let (mut upstream, mut upstream_peer) = tokio::io::duplex(64);
+            let start = std::time::Instant::now();
+            client_peer.write_all(sent).await.unwrap();
+            // The client stays connected and silent.
+            let v = guarded_first_chunk(&mut client, &mut upstream, &WebGuard, &target(port))
+                .await
+                .unwrap();
+            assert_eq!(v, verdict, "{port}");
+            assert!(start.elapsed() >= GUARD_MORE_TIMEOUT);
+            drop(upstream);
+            let mut seen = Vec::new();
+            upstream_peer.read_to_end(&mut seen).await.unwrap();
+            let forwarded = if v == GuardVerdict::Allow { sent } else { b"" };
+            assert_eq!(seen, forwarded);
+        }
+    }
+
+    #[tokio::test]
+    async fn prefix_then_client_eof_is_forwarded() {
+        let (mut client, mut client_peer) = tokio::io::duplex(64);
+        let (mut upstream, mut upstream_peer) = tokio::io::duplex(64);
+        client_peer.write_all(b"GE").await.unwrap();
+        client_peer.shutdown().await.unwrap();
+        let v = guarded_first_chunk(&mut client, &mut upstream, &WebGuard, &target(23))
+            .await
+            .unwrap();
+        assert_eq!(v, GuardVerdict::Allow);
+        drop(upstream);
+        let mut seen = Vec::new();
+        upstream_peer.read_to_end(&mut seen).await.unwrap();
+        assert_eq!(seen, b"GE");
+    }
+
+    #[tokio::test]
+    async fn upstream_bytes_flow_while_client_bytes_are_held_back() {
+        let (mut client, mut client_peer) = tokio::io::duplex(64);
+        let (mut upstream, mut upstream_peer) = tokio::io::duplex(64);
+        let smtp = target(25);
+        let relay = guarded_first_chunk(&mut client, &mut upstream, &WebGuard, &smtp);
+        let peer = async {
+            client_peer.write_all(b"P").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            upstream_peer.write_all(b"220 ready\r\n").await.unwrap();
+            // The rest is sent only after the banner arrived: a banner held back until the
+            // deadline would let the lone `P` through as non-web traffic.
+            let mut banner = [0u8; 11];
+            client_peer.read_exact(&mut banner).await.unwrap();
+            client_peer.write_all(b"OST / HTTP/1.1\r\n").await.unwrap();
+            banner
+        };
+        let both = async { tokio::join!(relay, peer) };
+        let (v, banner) = tokio::time::timeout(std::time::Duration::from_secs(5), both)
+            .await
+            .expect("banner never reached the client");
+        assert_eq!(&banner, b"220 ready\r\n");
+        assert_eq!(v.unwrap(), block_verdict());
+    }
+
+    #[tokio::test]
+    async fn guards_without_needs_more_still_judge_the_first_read() {
+        struct FirstRead;
+        impl RelayGuard for FirstRead {
+            fn inspect(&self, _target: &SocksTarget, first_chunk: &[u8]) -> GuardVerdict {
+                assert_eq!(first_chunk, b"G");
+                GuardVerdict::Allow
+            }
+        }
+        let (mut client, mut client_peer) = tokio::io::duplex(1);
+        let (mut upstream, _upstream_peer) = tokio::io::duplex(64);
+        client_peer.write_all(b"G").await.unwrap();
+        let v = guarded_first_chunk(&mut client, &mut upstream, &FirstRead, &target(80))
+            .await
+            .unwrap();
+        assert_eq!(v, GuardVerdict::Allow);
     }
 }

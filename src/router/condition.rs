@@ -10,7 +10,7 @@
 //!   `**.example.com` matches subdomains only, `*` matches any run of characters and `?` a
 //!   single character. A leading `.` is shorthand for `*.`.
 //! * `bypass`: Chromium bypass-list syntax — `<local>` (`127.0.0.1`, `::1`, and dot-less
-//!   hosts), `[scheme://]host-wildcard[:port]`, IP literals, and `ip/prefix` CIDRs. Here
+//!   hostnames), `[scheme://]host-wildcard[:port]`, IP literals, and `ip/prefix` CIDRs. Here
 //!   `*.example.com` matches subdomains only (shell-wildcard semantics, like AirSwitch).
 //! * `url_wildcard`: shell wildcard against the full URL; leading and trailing `*` are
 //!   implicit (AirSwitch `trimAsterisk`).
@@ -363,15 +363,15 @@ impl IpNet {
         })
     }
 
-    /// Whether `ip` (canonicalized) lies in this network. Families never cross-match.
+    /// Whether `ip` lies in this network. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are
+    /// checked both as given and in their canonical IPv4 form; otherwise families never
+    /// cross-match.
     pub fn contains(&self, ip: IpAddr) -> bool {
-        let ip = canonical_ip(ip);
-        match (self.addr, ip) {
-            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
-                mask(ip, self.prefix) == self.addr
-            }
-            _ => false,
-        }
+        self.contains_exact(ip) || self.contains_exact(canonical_ip(ip))
+    }
+
+    fn contains_exact(&self, ip: IpAddr) -> bool {
+        self.addr.is_ipv4() == ip.is_ipv4() && mask(ip, self.prefix) == self.addr
     }
 }
 
@@ -713,7 +713,7 @@ pub enum BypassHost {
 /// One compiled Chromium / AirSwitch bypass-list entry.
 #[derive(Debug, Clone)]
 pub enum BypassPattern {
-    /// `<local>`: `127.0.0.1`, `::1`, or any host without a dot.
+    /// `<local>`: `127.0.0.1`, `::1`, or any hostname without a dot (never another IP literal).
     Local,
     Entry {
         scheme: Option<String>,
@@ -788,7 +788,7 @@ impl BypassPattern {
             Self::Local => {
                 matches!(ctx.ip, Some(ip) if ip == IpAddr::V4(Ipv4Addr::LOCALHOST)
                     || ip == IpAddr::V6(Ipv6Addr::LOCALHOST))
-                    || !ctx.host.contains('.')
+                    || (ctx.ip.is_none() && !ctx.host.contains([':', '.']))
             }
             Self::Entry { scheme, host, port } => {
                 if let Some(s) = scheme {
@@ -1686,6 +1686,11 @@ mod tests {
         let m = matcher("bypass = \"<local>\"");
         assert!(host_matches(&m, "127.0.0.1"));
         assert!(host_matches(&m, "::1"));
+        assert!(host_matches(&m, "localhost"));
+        // IPv6 literals have no dot but are not local names.
+        for v6 in ["2606:4700:4700::1111", "[2001:db8::1]", "2001:db8::1", "::"] {
+            assert!(!host_matches(&m, v6), "{v6}");
+        }
         assert!(host_matches(&m, "intranet"));
         assert!(!host_matches(&m, "127.0.0.2"));
         assert!(!host_matches(&m, "www.example.com"));
@@ -1860,5 +1865,20 @@ mod tests {
         assert!(!IpNet::parse("0.0.0.0/0")
             .unwrap()
             .contains("::2".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipnet_checks_mapped_ipv6_in_both_forms() {
+        let contains =
+            |net: &str, ip: &str| IpNet::parse(net).unwrap().contains(ip.parse().unwrap());
+        assert!(contains("::/0", "::ffff:127.0.0.1"));
+        assert!(contains("127.0.0.0/8", "::ffff:127.0.0.1"));
+        assert!(contains("::ffff:127.0.0.0/104", "::ffff:127.0.0.1"));
+        assert!(contains("::ffff:127.0.0.0/104", "127.0.0.1"));
+        assert!(!contains("10.0.0.0/8", "::ffff:127.0.0.1"));
+        assert!(!contains("fd00::/8", "::ffff:127.0.0.1"));
+        // Plain IPv4 and IPv6 still never cross-match.
+        assert!(!contains("::/0", "127.0.0.1"));
+        assert!(!contains("0.0.0.0/0", "2001:db8::1"));
     }
 }

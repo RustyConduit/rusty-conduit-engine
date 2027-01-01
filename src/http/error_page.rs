@@ -25,6 +25,10 @@ use hyper::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Response, StatusCode};
 
 use super::ProxyBody;
+use crate::routing::read_text_file;
+
+/// Largest accepted template file.
+const MAX_TEMPLATE_SIZE: u64 = 4 * 1024 * 1024;
 
 /// The built-in page: unbranded, no external resources, no scripts, light and dark styles.
 /// An empty target hides its line (`small:empty`).
@@ -80,9 +84,9 @@ impl ErrorPageTemplate {
         }
     }
 
-    /// A custom template read from a UTF-8 file.
+    /// A custom template read from a UTF-8 file (a regular file of at most 4 MiB).
     pub fn from_file(path: &Path) -> io::Result<Self> {
-        std::fs::read_to_string(path).map(Self::from_template)
+        read_text_file(path, MAX_TEMPLATE_SIZE).map(|html| Self::from_template(html.as_str()))
     }
 
     /// Whether this is the built-in page.
@@ -271,6 +275,19 @@ mod tests {
             page.render(StatusCode::FORBIDDEN, "denied", Some("x.example")),
             "<p>403 Forbidden: denied @ x.example</p>"
         );
+
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_TEMPLATE_SIZE + 1)
+            .unwrap();
+        let err = ErrorPageTemplate::from_file(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("larger than the limit of 4194304 bytes"),
+            "{err}"
+        );
+        let err = ErrorPageTemplate::from_file(&dir).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(ErrorPageTemplate::from_file(&path).is_err());
     }

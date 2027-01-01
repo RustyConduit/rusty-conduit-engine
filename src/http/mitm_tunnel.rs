@@ -36,6 +36,11 @@
 //!   failover chain than the current upstream connection dials a fresh connection through
 //!   the new chain. A request routed to `block` gets `403 Forbidden`.
 //!
+//! The client may name another host than the `CONNECT` target, in its SNI or in a decrypted
+//! request. That host is held to the destination filter, blocklists, and URL rules as well:
+//! a denied or MITM-bypassed SNI ends the tunnel before a leaf is signed, and a denied
+//! request authority gets `403 Forbidden`.
+//!
 //! HTTP/1.1 upgrades (`101 Switching Protocols`, e.g. WebSocket) are forwarded and then
 //! relayed as raw bytes. One access record per decrypted request: `proto=https mitm=true`,
 //! method, `https://authority/path`, `rule`, `profile`, redacted `upstream`, status, bytes,
@@ -53,12 +58,14 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::{Body as _, Incoming};
 use hyper::client::conn::{http1 as client_http1, http2 as client_http2};
 use hyper::header::{self, HeaderValue};
+use hyper::http::uri::Authority;
 use hyper::server::conn::{http1 as server_http1, http2 as server_http2};
 use hyper::service::service_fn;
 use hyper::upgrade::Upgraded;
 use hyper::{Request, Response, StatusCode, Uri, Version};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::Resumption;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
@@ -77,14 +84,14 @@ use super::tunnel::CountingStream;
 use super::{
     dial_error_status, AccessGuard, ConnectTarget, CountingBody, ErrorPageTemplate, ProxyBody,
 };
-use crate::filter::FilterRule;
+use crate::filter::{normalize_domain, strip_brackets, FilterRule};
 use crate::logging::{log_debug, AccessLogger, HttpAccessRecord, Logger};
 use crate::mitm::cache::CertCache;
 use crate::mitm::UpstreamTlsVerification;
 use crate::net::relay_bidirectional;
 use crate::router::{RouteDecision, RouteRequest};
 use crate::routing::{resolve_route_async, Inbound};
-use crate::routing::{PinnedRouting, RouteResolver, RoutingCounters};
+use crate::routing::{PinnedRouting, ProfileType, RouteResolver, RoutingCounters};
 use crate::server::RoutingState;
 use crate::upstream::UpstreamStream;
 
@@ -135,7 +142,9 @@ pub fn client_config_with_roots(
 /// * `Strict` — [`platform_client_config`].
 /// * `AllowInsecureHosts(rules)` — certificates of targets matching any rule (exact domain,
 ///   `*.domain`, IP, or CIDR) are accepted unverified; every other target is verified with
-///   the platform verifier. An empty rule list is the same as `Strict`.
+///   the platform verifier. An empty rule list is the same as `Strict`. In a MITM tunnel the
+///   target is the dialed `CONNECT` host, whatever SNI the client sent; used outside one,
+///   the config judges the TLS server name.
 /// * `InsecureAll` — every upstream certificate is accepted unverified.
 ///
 /// Handshake signatures are always verified against the certificate presented, so an
@@ -237,8 +246,16 @@ impl ServerCertVerifier for InsecureServerCertVerifier {
     }
 }
 
+tokio::task_local! {
+    /// The `CONNECT` host a MITM upstream TLS handshake was dialed to. rustls only tells a
+    /// certificate verifier the server name, which is the client's SNI and so cannot be
+    /// trusted to say where the connection goes.
+    static DIALED_HOST: String;
+}
+
 /// `UpstreamTlsVerification::AllowInsecureHosts`: skips certificate verification for
-/// targets matching a rule and delegates every other target to the platform verifier.
+/// targets matching a rule and delegates every other target to the platform verifier. The
+/// target is [`DIALED_HOST`], or the TLS server name outside a MITM dial.
 #[derive(Debug)]
 struct SelectiveServerCertVerifier {
     platform: Arc<rustls_platform_verifier::Verifier>,
@@ -248,17 +265,9 @@ struct SelectiveServerCertVerifier {
 
 impl SelectiveServerCertVerifier {
     fn is_insecure_target(&self, server_name: &ServerName<'_>) -> bool {
-        match server_name {
-            ServerName::DnsName(name) => {
-                let domain = name.as_ref().trim_end_matches('.').to_ascii_lowercase();
-                self.rules.iter().any(|r| r.matches_domain(&domain))
-            }
-            ServerName::IpAddress(ip) => {
-                let ip = std::net::IpAddr::from(*ip);
-                self.rules.iter().any(|r| r.matches_ip(ip))
-            }
-            _ => false,
-        }
+        DIALED_HOST
+            .try_with(|host| matches_any_rule(&self.rules, host))
+            .unwrap_or_else(|_| matches_any_rule(&self.rules, &server_name.to_str()))
     }
 }
 
@@ -303,6 +312,28 @@ impl ServerCertVerifier for SelectiveServerCertVerifier {
     }
 }
 
+/// Whether `host` (a hostname or IP literal, brackets tolerated) matches any of `rules`.
+fn matches_any_rule(rules: &[FilterRule], host: &str) -> bool {
+    if rules.is_empty() {
+        return false;
+    }
+    let bare = strip_brackets(host);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return rules.iter().any(|r| r.matches_ip(ip));
+    }
+    let domain = normalize_domain(bare);
+    rules.iter().any(|r| r.matches_domain(&domain))
+}
+
+/// Whether two hosts are the same name, ignoring case, brackets, and one trailing dot.
+fn same_host(a: &str, b: &str) -> bool {
+    fn bare(host: &str) -> &str {
+        let host = strip_brackets(host);
+        host.strip_suffix('.').unwrap_or(host)
+    }
+    bare(a).eq_ignore_ascii_case(bare(b))
+}
+
 /// An intercepted `CONNECT`, handed to [`MitmInterceptor::intercept`] after the client
 /// received `200 Connection Established`.
 pub(crate) struct MitmConnect {
@@ -324,6 +355,9 @@ pub(crate) struct MitmConnect {
     pub(crate) live: Arc<dyn RouteResolver>,
     /// The HTTP engine's error page; [`MitmInterceptor::with_error_page`] overrides it.
     pub(crate) error_page: ErrorPageTemplate,
+    /// [`HttpProxy::with_header_read_timeout`](super::HttpProxy::with_header_read_timeout),
+    /// applied to the decrypted HTTP/1.1 connection too.
+    pub(crate) header_read_timeout: Option<Duration>,
 }
 
 /// The MITM `CONNECT` handler. Cheap to clone.
@@ -424,6 +458,15 @@ impl UpstreamTlsPool {
         };
         Arc::clone(pre_built)
     }
+
+    /// [`Self::get`] without TLS session resumption. Sessions are stored per server name and
+    /// a resumed one skips certificate verification, so a connection whose server name is
+    /// not the host it was dialed to must neither use nor leave one.
+    fn get_unresumed(&self, alpn: Vec<Vec<u8>>) -> Arc<ClientConfig> {
+        let mut cfg = (*self.get(alpn)).clone();
+        cfg.resumption = Resumption::disabled();
+        Arc::new(cfg)
+    }
 }
 
 /// Opens upstream TLS connections to the `CONNECT` target through routed upstream chains.
@@ -446,6 +489,14 @@ fn chain_key(d: &RouteDecision) -> String {
         .map(|t| t.profile.as_str())
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Whether `decision` routes to `block`.
+fn is_blocked(decision: &RouteDecision) -> bool {
+    decision
+        .targets
+        .first()
+        .is_some_and(|t| t.kind == ProfileType::Block)
 }
 
 impl Dialer {
@@ -472,6 +523,60 @@ impl Dialer {
             })
     }
 
+    /// Check a host the client named inside the tunnel (SNI or decrypted authority) against
+    /// the destination filter and blocklists, and return the decision it would get. Never
+    /// resolves DNS for the built-in resolvers: nothing is dialed to `host`.
+    fn check_host(&self, host: &str, url: Option<&str>) -> Result<RouteDecision, DialFailure> {
+        let req = RouteRequest {
+            inbound: Inbound::Http,
+            host,
+            port: self.target.port,
+            scheme: Some("https"),
+            url,
+        };
+        self.route
+            .resolve_with_ips(&req, &[])
+            .unwrap_or_else(|| self.route.resolve(&req))
+            .map_err(|denied| {
+                self.logger.info(format!(
+                    "MITM {} for host {host} denied by filter: {denied}",
+                    self.target
+                ));
+                DialFailure {
+                    status: StatusCode::FORBIDDEN,
+                    info: RouteInfo::default(),
+                }
+            })
+    }
+
+    /// Route one decrypted request. The target's decision dials, since that is where the
+    /// connection goes; a request naming `other` host instead is refused when either host is
+    /// denied, and blocked when the rules block it under either name.
+    async fn route_request(
+        &self,
+        other: Option<&str>,
+        url: &str,
+    ) -> Result<RouteDecision, DialFailure> {
+        let named = other.map(|h| self.check_host(h, Some(url))).transpose()?;
+        let decision = self.route(Some(url)).await?;
+        Ok(named.filter(is_blocked).unwrap_or(decision))
+    }
+
+    /// A failure of `decision` before any of its targets connected.
+    fn failure(&self, decision: &RouteDecision, status: StatusCode) -> DialFailure {
+        let (profile, upstream) = super::failed_route(&self.state, decision);
+        DialFailure {
+            status,
+            info: RouteInfo {
+                rule: decision.rule_label().to_string(),
+                profile,
+                upstream,
+                counters: Some(self.state.counters.clone()),
+                counted_profile: RoutingState::counted_profile(decision, None),
+            },
+        }
+    }
+
     /// Dial `decision`'s failover chain to the target and run upstream TLS over the stream.
     async fn connect(
         &self,
@@ -479,19 +584,7 @@ impl Dialer {
         alpn: Vec<Vec<u8>>,
     ) -> Result<(UpstreamTls, RouteInfo), DialFailure> {
         let rule = decision.rule_label().to_string();
-        let failed = |status: StatusCode| {
-            let (profile, upstream) = super::failed_route(&self.state, decision);
-            DialFailure {
-                status,
-                info: RouteInfo {
-                    rule: rule.clone(),
-                    profile,
-                    upstream,
-                    counters: Some(self.state.counters.clone()),
-                    counted_profile: RoutingState::counted_profile(decision, None),
-                },
-            }
-        };
+        let failed = |status: StatusCode| self.failure(decision, status);
         let target = &self.target;
         let chain = match self.state.registry.chain_for(&decision.targets) {
             Ok(c) => c.with_logger(self.logger.clone()),
@@ -535,10 +628,16 @@ impl Dialer {
             counters: Some(self.state.counters.clone()),
             counted_profile: RoutingState::counted_profile(decision, Some(outcome.attempt)),
         };
-        let connector = TlsConnector::from(self.tls.get(alpn));
+        let config = if same_host(&self.server_name.to_str(), &target.host) {
+            self.tls.get(alpn)
+        } else {
+            self.tls.get_unresumed(alpn)
+        };
+        let handshake =
+            TlsConnector::from(config).connect(self.server_name.clone(), outcome.stream);
         let tls = tokio::time::timeout(
             TLS_HANDSHAKE_TIMEOUT,
-            connector.connect(self.server_name.clone(), outcome.stream),
+            DIALED_HOST.scope(target.host.clone(), handshake),
         )
         .await
         .unwrap_or_else(|_| {
@@ -648,6 +747,8 @@ struct Session {
     routing: Routing,
     /// Template for errors the proxy answers decrypted requests with.
     error_page: ErrorPageTemplate,
+    /// HTTP/1.1 header-read timeout of the client connection (`None` = unbounded).
+    header_read_timeout: Option<Duration>,
 }
 
 impl MitmInterceptor {
@@ -679,21 +780,7 @@ impl MitmInterceptor {
     /// Whether `host` (a hostname or IP literal without brackets) matches any configured
     /// MITM bypass rule.
     pub fn should_bypass(&self, host: &str) -> bool {
-        if self.bypass_hosts.is_empty() {
-            return false;
-        }
-        let trimmed = host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host);
-        if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
-            self.bypass_hosts.iter().any(|r| r.matches_ip(ip))
-        } else {
-            let normalized = crate::filter::normalize_domain(trimmed);
-            self.bypass_hosts
-                .iter()
-                .any(|r| r.matches_domain(&normalized))
-        }
+        matches_any_rule(&self.bypass_hosts, host)
     }
 
     /// Render errors for decrypted requests with `template`, overriding the HTTP engine's
@@ -720,6 +807,7 @@ impl MitmInterceptor {
             route,
             live,
             error_page,
+            header_read_timeout,
         } = connect;
         let error_page = self.error_page.clone().unwrap_or(error_page);
         let tasks = TaskTracker::new();
@@ -770,10 +858,14 @@ impl MitmInterceptor {
             ));
             return;
         };
-        let per_request =
+        let sni_differs = !same_host(&leaf_host, &target.host);
+        let may_match_url_rules = |host: &str| {
             state
                 .router
-                .host_may_match_url_rules(Inbound::Http, &target.host, target.port);
+                .host_may_match_url_rules(Inbound::Http, host, target.port)
+        };
+        let per_request =
+            may_match_url_rules(&target.host) || (sni_differs && may_match_url_rules(&leaf_host));
         let dialer = Dialer {
             tls: self.upstream_tls.clone(),
             target: target.clone(),
@@ -782,6 +874,33 @@ impl MitmInterceptor {
             state,
             logger: logger.clone(),
         };
+
+        // `CONNECT` was only checked for the target. Before anything is dialed or signed, hold
+        // an SNI naming another host to the same policy. A bypassed host must never get a leaf
+        // of ours, and the tunnel can no longer become opaque, so it is refused too.
+        let refused = if sni_differs && self.should_bypass(&leaf_host) {
+            logger.info(format!(
+                "MITM {client} -> {target}: refused, SNI {leaf_host} is excluded from interception"
+            ));
+            Some(DialFailure {
+                status: StatusCode::FORBIDDEN,
+                info: RouteInfo::default(),
+            })
+        } else if sni_differs {
+            dialer.check_host(&leaf_host, None).err()
+        } else {
+            None
+        };
+        // Per-request routing signs the leaf before it routes anything: check the target now.
+        let refused = refused.or_else(|| {
+            per_request
+                .then(|| dialer.check_host(&target.host, None).err())
+                .flatten()
+        });
+        if let Some(f) = refused {
+            drop(connect_guard(f.status, &f.info));
+            return;
+        }
 
         // 2. Upstream. Without URL rules: route once and dial now (learn the ALPN choice).
         let (routing, upstream, negotiated) = if per_request {
@@ -877,6 +996,7 @@ impl MitmInterceptor {
             dialer,
             routing,
             error_page,
+            header_read_timeout,
         };
 
         // 4. Serve decrypted HTTP.
@@ -967,7 +1087,8 @@ impl Session {
             .response(status, msg, page_target(authority))
     }
 
-    /// `(authority, https:// URL)` for a decrypted request.
+    /// `(authority, https:// URL)` for a decrypted request: the URI authority, else the first
+    /// non-empty `Host`, else the tunnel's own authority. Userinfo is dropped.
     fn request_target<B>(&self, req: &Request<B>) -> (String, String) {
         let authority = req
             .uri()
@@ -977,7 +1098,12 @@ impl Session {
                 req.headers()
                     .get(header::HOST)
                     .and_then(|h| h.to_str().ok())
+                    .filter(|h| !h.is_empty())
                     .map(str::to_string)
+            })
+            .map(|a| match a.rsplit_once('@') {
+                Some((_, host)) => host.to_string(),
+                None => a,
             })
             .unwrap_or_else(|| self.default_authority.clone());
         let pq = req.uri().path_and_query().map_or("/", |pq| pq.as_str());
@@ -1010,10 +1136,39 @@ impl Session {
     }
 
     /// The decision for one decrypted request (`url` is its full `https://` URL) and the
-    /// dialer bound to the snapshot it was made with.
-    async fn decide(&self, url: &str) -> Result<(Arc<RouteDecision>, Dialer), DialFailure> {
+    /// dialer bound to the snapshot it was made with. An `authority` naming another host than
+    /// the `CONNECT` target is checked too: a tunnel routed once still evaluates the URL rules
+    /// that could match that host.
+    async fn decide(
+        &self,
+        authority: &str,
+        url: &str,
+    ) -> Result<(Arc<RouteDecision>, Dialer), DialFailure> {
+        let host = authority
+            .parse::<Authority>()
+            .ok()
+            .map(|a| strip_brackets(a.host()).to_string())
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| DialFailure {
+                status: StatusCode::BAD_REQUEST,
+                info: RouteInfo::default(),
+            })?;
+        let target = &self.dialer.target;
+        let other = (!same_host(&host, &target.host)).then_some(host.as_str());
         match &self.routing {
-            Routing::Fixed { decision, .. } => Ok((Arc::clone(decision), self.dialer.clone())),
+            Routing::Fixed { decision, .. } => {
+                let dialer = self.dialer.clone();
+                let Some(host) = other else {
+                    return Ok((Arc::clone(decision), dialer));
+                };
+                let router = &dialer.state.router;
+                if router.host_may_match_url_rules(Inbound::Http, host, target.port) {
+                    let decision = dialer.route_request(other, url).await?;
+                    return Ok((Arc::new(decision), dialer));
+                }
+                dialer.check_host(host, Some(url))?;
+                Ok((Arc::clone(decision), dialer))
+            }
             Routing::PerRequest(live) => {
                 let route = live.pin();
                 let dialer = Dialer {
@@ -1021,10 +1176,20 @@ impl Session {
                     route,
                     ..self.dialer.clone()
                 };
-                let decision = dialer.route(Some(url)).await?;
+                let decision = dialer.route_request(other, url).await?;
                 Ok((Arc::new(decision), dialer))
             }
         }
+    }
+
+    /// The error page for a request [`Self::decide`] refused.
+    fn refused(&self, status: StatusCode, authority: &str) -> Response<ProxyBody> {
+        let msg = if status == StatusCode::BAD_REQUEST {
+            "invalid host"
+        } else {
+            "destination not allowed"
+        };
+        self.error(status, msg, authority)
     }
 
     /// The upstream HTTP/1.1 sender for `decision`: the attached one if it serves the same
@@ -1083,6 +1248,8 @@ impl Session {
             async move { Ok::<_, Infallible>(session.forward_h1(req, &slot).await) }
         });
         let conn = server_http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(self.header_read_timeout)
             .serve_connection(TokioIo::new(client_tls), service)
             .with_upgrades();
         let mut conn = std::pin::pin!(conn);
@@ -1102,11 +1269,11 @@ impl Session {
     ) -> Response<ProxyBody> {
         let (authority, url) = self.request_target(&req);
         let mut guard = self.guard(req.method().as_str(), url.clone());
-        let (decision, dialer) = match self.decide(&url).await {
+        let (decision, dialer) = match self.decide(&authority, &url).await {
             Ok(d) => d,
             Err(f) => {
                 guard.set_status(f.status);
-                return self.error(f.status, "destination not allowed", &authority);
+                return self.refused(f.status, &authority);
             }
         };
         let upgrade = is_upgrade_request(&req).then(|| {
@@ -1127,15 +1294,15 @@ impl Session {
             .parse::<Uri>()
             .unwrap_or_else(|_| Uri::from_static("/"));
         parts.version = Version::HTTP_11;
-        if !parts.headers.contains_key(header::HOST) {
-            match HeaderValue::from_str(&authority) {
-                Ok(v) => {
-                    parts.headers.insert(header::HOST, v);
-                }
-                Err(_) => {
-                    guard.set_status(StatusCode::BAD_REQUEST);
-                    return self.error(StatusCode::BAD_REQUEST, "invalid host", &authority);
-                }
+        // Always the authority that was checked and routed: this replaces a `Host` that
+        // conflicts with an absolute-form URI, and any duplicate `Host`.
+        match HeaderValue::from_str(&authority) {
+            Ok(v) => {
+                parts.headers.insert(header::HOST, v);
+            }
+            Err(_) => {
+                guard.set_status(StatusCode::BAD_REQUEST);
+                return self.error(StatusCode::BAD_REQUEST, "invalid host", &authority);
             }
         }
 
@@ -1365,6 +1532,20 @@ impl Session {
     async fn forward_h2(&self, req: Request<Incoming>, tunnel: &H2Tunnel) -> Response<ProxyBody> {
         let (authority, url) = self.request_target(&req);
         let mut guard = self.guard(req.method().as_str(), url.clone());
+        // The tunnel keeps its one upstream connection and decision; only a refusal matters.
+        match self.decide(&authority, &url).await {
+            Ok((decision, dialer)) if is_blocked(&decision) => {
+                let f = dialer.failure(&decision, StatusCode::FORBIDDEN);
+                set_route(&mut guard, &f.info);
+                guard.set_status(f.status);
+                return self.error(f.status, "destination blocked", &authority);
+            }
+            Ok(_) => {}
+            Err(f) => {
+                guard.set_status(f.status);
+                return self.refused(f.status, &authority);
+            }
+        }
         let (mut parts, body) = req.into_parts();
         // `te: trailers` is the one TE value HTTP/2 allows, and gRPC needs it end to end.
         let te_trailers = accepts_trailers(&parts.headers);
@@ -1718,6 +1899,118 @@ mod tests {
         let ticketer = mitm.ticketer.as_ref().expect("ring ticketer available");
         assert!(ticketer.enabled());
         assert!(Arc::ptr_eq(ticketer, clone.ticketer.as_ref().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn access_records_never_carry_userinfo() {
+        use crate::http::HttpProxy;
+        use crate::logging::{AccessLogConfig, AccessRecord, LogFormat, LogLevel};
+        use crate::mitm::ca::test_support::test_ca;
+        use crate::mitm::{MitmOptions, MitmState};
+        use crate::routing::{RoutingInput, RoutingState};
+        use crate::server::Connection;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let logger = Logger::with_writer(LogLevel::Quiet, Box::new(std::io::sink()));
+        let (tx, mut records) = tokio::sync::mpsc::unbounded_channel();
+        let access = AccessLogger::start(
+            AccessLogConfig::new(LogLevel::Quiet, LogFormat::Text, None, None),
+            logger.clone(),
+        )
+        .await
+        .unwrap()
+        .with_channel(tx);
+        // A URL rule: requests are routed (and blocked) one by one, so nothing is dialed.
+        let input = RoutingInput {
+            routing: toml::from_str(
+                "default = \"direct\"\n[[rules]]\nkeyword = \"blockme\"\ntarget = \"block\"",
+            )
+            .unwrap(),
+            ..RoutingInput::default()
+        };
+        let routing = RoutingState::from_input(&input, crate::upstream::DialerOptions::default())
+            .unwrap()
+            .shared();
+        let ca = test_ca();
+        let mitm = MitmState::from_pem_bytes(
+            ca.cert_pem.as_bytes(),
+            ca.key_pem.as_bytes(),
+            &MitmOptions::default(),
+        )
+        .unwrap();
+        let proxy = HttpProxy::new(routing, access, logger).with_mitm(Arc::new(mitm.interceptor));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let connect = |request: &'static str| {
+            let (listener, proxy) = (&listener, proxy.clone());
+            async move {
+                let mut client = TcpStream::connect(local).await.unwrap();
+                let (stream, peer) = listener.accept().await.unwrap();
+                let serve = tokio::spawn(async move {
+                    let shutdown = CancellationToken::new();
+                    proxy
+                        .serve(Connection {
+                            stream,
+                            peer,
+                            local,
+                            shutdown,
+                        })
+                        .await;
+                });
+                client.write_all(request.as_bytes()).await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(client.read_u8().await.unwrap());
+                }
+                (client, String::from_utf8(head).unwrap(), serve)
+            }
+        };
+        let mut next_target = || {
+            let record = records.try_recv().unwrap();
+            let AccessRecord::Http(record) = record else {
+                panic!("expected an HTTP record");
+            };
+            assert!(record.mitm);
+            record.target
+        };
+
+        // A `CONNECT` refused before interception.
+        let (client, head, serve) =
+            connect("CONNECT user:pass@app.test:443 HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+        drop(client);
+        serve.await.unwrap();
+        assert_eq!(next_target(), "app.test:443");
+
+        // Decrypted requests naming credentials in the URI or in `Host`.
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.cert_der.clone().into()).unwrap();
+        let config =
+            Arc::new(client_config_with_roots(crate::mitm::crypto_provider(), roots).unwrap());
+        for request in [
+            "GET https://user:pass@app.test/blockme?a=b@c HTTP/1.1\r\nHost: app.test\r\n",
+            "GET /blockme?a=b@c HTTP/1.1\r\nHost: user:pass@app.test\r\n",
+        ] {
+            let (client, head, serve) =
+                connect("CONNECT app.test:443 HTTP/1.1\r\nHost: app.test:443\r\n\r\n").await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let mut tls = TlsConnector::from(Arc::clone(&config))
+                .connect(ServerName::try_from("app.test").unwrap(), client)
+                .await
+                .unwrap();
+            tls.write_all(format!("{request}Connection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut answer = Vec::new();
+            tls.read_to_end(&mut answer).await.ok();
+            let answer = String::from_utf8(answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+            assert!(!answer.contains("user:pass"), "{answer}");
+            drop(tls);
+            serve.await.unwrap();
+            assert_eq!(next_target(), "https://app.test/blockme?a=b@c", "{request}");
+        }
     }
 
     #[test]

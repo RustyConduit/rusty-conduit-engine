@@ -42,8 +42,9 @@ pub(crate) async fn handle(ctx: &RequestCtx, req: Request<Incoming>) -> Response
         guard.set_status(StatusCode::BAD_REQUEST);
         log_debug!(
             logger,
-            "rejected CONNECT from {}: invalid target {authority:?}",
-            ctx.peer
+            "rejected CONNECT from {}: invalid target {:?}",
+            ctx.peer,
+            crate::logging::strip_userinfo(&authority)
         );
         return ctx.error(
             StatusCode::BAD_REQUEST,
@@ -248,5 +249,82 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::http::HttpProxy;
+    use crate::logging::{AccessLogConfig, AccessLogger, LogFormat, LogLevel, Logger};
+    use crate::routing::RoutingInput;
+    use crate::server::{Connection, RoutingState};
+    use crate::upstream::DialerOptions;
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_connect_debug_log_strips_userinfo() {
+        let buf = SharedBuf::default();
+        let logger = Logger::with_writer(LogLevel::Debug, Box::new(buf.clone()));
+        let access = AccessLogger::start(
+            AccessLogConfig::new(LogLevel::Quiet, LogFormat::Text, None, None),
+            logger.clone(),
+        )
+        .await
+        .unwrap();
+        let routing = RoutingState::from_input(&RoutingInput::default(), DialerOptions::default())
+            .unwrap()
+            .shared();
+        let proxy = HttpProxy::new(routing, access, logger);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+
+        let mut client = TcpStream::connect(local).await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
+        let serve = tokio::spawn(async move {
+            proxy
+                .serve(Connection {
+                    stream,
+                    peer,
+                    local,
+                    shutdown: CancellationToken::new(),
+                })
+                .await;
+        });
+
+        client
+            .write_all(
+                b"CONNECT secret-user:secret-pass@example.test:443 HTTP/1.1\r\nHost: example.test:443\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).await.unwrap();
+        serve.await.unwrap();
+
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 400"));
+        let logged = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(logged.contains("example.test:443"), "{logged}");
+        assert!(!logged.contains("secret-user"), "{logged}");
+        assert!(!logged.contains("secret-pass"), "{logged}");
     }
 }
