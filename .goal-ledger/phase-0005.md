@@ -20,24 +20,23 @@
 ## Sub-tasks
 1. [todo] Resolve the exact current 40-character commit SHA for each referenced GitHub Action tag/branch using `git ls-remote https://github.com/<owner>/<repo>.git` (dereferencing annotated tags `refs/tags/<tag>^{}` when present, falling back to `refs/tags/<tag>` or `refs/heads/<branch>`) and record the exact `repo@sha # ref` mapping in `## Evidence` — done when: every distinct action reference across the four workflow files has a verified 40-hex-char commit SHA.
 2. [todo] Update `.github/workflows/ci.yml` (add top-level `permissions: contents: read`) and `.github/workflows/release.yml` (change top-level `permissions` to `contents: read` and add job-level `permissions: contents: write` on the `release` job only), pinning every `uses:` to its resolved 40-char SHA with `# <ref>` comment — done when: both files parse cleanly as YAML and contain no unpinned `uses:` references.
-3. [todo] Update `.github/workflows/cli-ci.yml` and `.github/workflows/cli-release.yml`: pin every `uses:` to its resolved 40-char SHA with `# <ref>` comment, and remove `Swatinem/rust-cache` from `cli-release.yml`'s `build` job (keep it in `verify` / `cli-ci.yml` if desired, or remove from release `verify` too — remove from `cli-release.yml` `build` at minimum so shipped binaries compile cleanly without restored cache) — done when: both files parse cleanly, contain zero unpinned `uses:` lines, and `cli-release.yml`'s `build` job has no `rust-cache` step.
-4. [todo] Validate all four workflow YAML files with Python (`yaml.safe_load`) and, if Docker is running, `actionlint` per `DOX.md` — done when: YAML parsing and unpinned-`uses:` grep check pass cleanly.
+3. [todo] Update `.github/workflows/cli-ci.yml` and `.github/workflows/cli-release.yml`: pin every `uses:` to its resolved 40-char SHA with `# <ref>` comment, and remove `Swatinem/rust-cache` from `cli-release.yml`'s `build` job so shipped release binaries compile cleanly without restored cache (keep `Swatinem/rust-cache`, SHA-pinned, in `cli-release.yml`'s `verify` job and in `cli-ci.yml`) — done when: both files parse cleanly, contain zero unpinned `uses:` lines, and `cli-release.yml`'s `build` job has no `rust-cache` step.
+4. [todo] Validate all four workflow YAML files with `ruby -ryaml` (and `actionlint` if Docker is running) and confirm zero unpinned `uses:` references — done when: the `## Verify` command exits 0 and prints `WORKFLOWS_OK`.
 
 ## Verify
 ```sh
-python3 -c '
-import glob, re, sys, yaml
-for path in sorted(glob.glob(".github/workflows/*.yml")):
-    with open(path) as f:
-        text = f.read()
-    yaml.safe_load(text)
-    for lineno, line in enumerate(text.splitlines(), 1):
-        m = re.search(r"\buses:\s*([^\s#]+)", line)
-        if m:
-            ref = m.group(1)
-            if not re.search(r"@[0-9a-f]{40}$", ref):
-                sys.exit(f"unpinned action in {path}:{lineno}: {ref}")
-print("WORKFLOWS_OK")
+ruby -ryaml -e '
+Dir.glob(".github/workflows/*.yml").sort.each do |path|
+  text = File.read(path)
+  YAML.safe_load(text, aliases: true)
+  text.each_line.with_index(1) do |line, lineno|
+    if (m = line.match(/\buses:\s*([^\s#]+)/))
+      ref = m[1]
+      abort("unpinned action in #{path}:#{lineno}: #{ref}") unless ref.match?(/@[0-9a-f]{40}\z/)
+    end
+  end
+end
+puts "WORKFLOWS_OK"
 '
 ```
 

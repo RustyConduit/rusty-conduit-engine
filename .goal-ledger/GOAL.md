@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0004 done
-- Next role: planner
-- Next action: review phase-0004 and continue
-- Last verified evidence: phase-0004 `## Verify` commands all exit 0; `cargo test --all-features --locked` 366 passed; PURE_RUST_CRYPTO_OK
+- Current position: phase-0005 delegated
+- Next role: executor
+- Next action: execute phase-0005
+- Last verified evidence: planner verified phase-0004 diff (7263b92, +1 line Cargo.lock) and re-ran verify suite (138 tests --all-features, 109 --no-default-features, PURE_RUST_CRYPTO_OK)
 - Blockers: none
 
 ## Review
@@ -55,3 +55,4 @@
 - phase-0003 done: failover stops on filter denials and invalid targets, `<local>` skips IPv6 literals, `IpNet::contains` checks mapped IPv6 in both forms, `WebGuard` collects fragmented prefixes
 - planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
 - phase-0004 done: AirSwitch depth and rule caps, bounded regular-file reads, userinfo-free HTTP access records, `0o600` log files, CA key and passphrase zeroization
+- planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
