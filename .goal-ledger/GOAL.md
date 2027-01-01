@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0005 done
-- Next role: planner
-- Next action: review phase-0005 and continue
-- Last verified evidence: phase-0005 `## Verify` printed WORKFLOWS_OK (exit 0); actionlint not run (Docker daemon down)
+- Current position: phase-0006 delegated
+- Next role: executor
+- Next action: execute phase-0006
+- Last verified evidence: planner verified phase-0005 workflow diff (8da86c1) and ruby YAML/SHA check (WORKFLOWS_OK)
 - Blockers: none
 
 ## Review
@@ -57,3 +57,4 @@
 - phase-0004 done: AirSwitch depth and rule caps, bounded regular-file reads, userinfo-free HTTP access records, `0o600` log files, CA key and passphrase zeroization
 - planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
 - phase-0005 done: actions pinned to commit SHAs, least-privilege `ci.yml` and `release.yml` tokens, no build cache for shipped CLI binaries
+- planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
