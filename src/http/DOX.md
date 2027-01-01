@@ -7,6 +7,8 @@ HTTP/HTTPS proxy engine: serves each accepted HTTP connection with `hyper` 1.x a
 Owns code under `src/http/`. CA loading, leaf signing, and the leaf-certificate cache belong to ../mitm. Routing decisions come from ../router and ../routing.rs. Dialing belongs to ../upstream.
 
 ## Local Contracts
+- With `HttpProxy::with_auth` set, `RequestCtx::dispatch` checks `Proxy-Authorization` before anything else looks at a request, then removes the header. A refusal is `407` with `Proxy-Authenticate` and never names the target in the page. Each request on a kept-alive connection is checked; decrypted requests inside an authenticated `CONNECT` are not.
+- `ConnectTarget::parse` and `forward::parse_target` refuse an IPv4 address that is not four plain decimal octets (`upstream::is_non_canonical_ipv4`) with `400`.
 - `CONNECT host:port` is routed with `scheme = "https"` and no URL. Any other method is routed with `scheme = "http"` and the full URL.
 - When MITM is enabled and a `CONNECT` matches either `MitmOptions::bypass_hosts` (`MitmInterceptor::should_bypass`, which normalizes non-IP hosts with `filter::normalize_domain` before matching) or a rule with `RuleConfig::bypass_mitm` (`RouteDecision::bypass_mitm == true`), dispatch hands the resolved target to the opaque `CONNECT` tunnel (`tunnel::handle_resolved`, `mitm=false`) instead of intercepting TLS.
 - Forwarding to an `http`/`https` upstream proxy sends the request in absolute-form to the proxy itself, with `Proxy-Authorization` when configured — never `CONNECT host:80`. `direct`, `socks5`, and `socks4a` upstreams get origin-form over a dialed tunnel.
@@ -26,7 +28,7 @@ Owns code under `src/http/`. CA loading, leaf signing, and the leaf-certificate 
 - Every request or tunnel updates the traffic counters and, when HTTP access logging is enabled, emits one access record with `rule`, `profile`, and the redacted `upstream`; its `target` never carries userinfo. With logging disabled the `AccessGuard` builds no record (`AccessGuard::untracked`). `AccessGuard::drop` must not block: it queues with `AccessLogger::try_log_http` and spawns onto the connection's task tracker only when the writer queue is full.
 
 ## Feature Map
-- **Request dispatch** — `HttpProxy` routes each request (asynchronous DNS pre-resolution via `resolve_route_async`) and dispatches by method; HTTP/1.1 header-read timeout; shared response, error, access-guard, and counting-body helpers. Start: `mod.rs`.
+- **Request dispatch** — `HttpProxy` routes each request (asynchronous DNS pre-resolution via `resolve_route_async`) and dispatches by method; optional inbound authentication (`auth_required`, ../auth.rs); HTTP/1.1 header-read timeout; shared response, error, access-guard, and counting-body helpers. Start: `mod.rs`.
 - **Proxy error pages** — `ErrorPageTemplate`: the built-in unbranded HTML page or a custom template with `{{status}}`, `{{reason}}`, `{{message}}`, `{{target}}`, used for every proxy-generated error; template files must be regular files of at most 4 MiB (`HttpProxy::with_error_page`, `MitmInterceptor::with_error_page`, `EngineHandlers::with_error_page`). Start: `error_page.rs`. Files: `mod.rs`, `forward.rs`, `tunnel.rs`, `mitm_tunnel.rs`, `../server.rs`, `../../tests/error_pages.rs`.
 - **Forward proxy** — absolute-form HTTP forwarding with hop-by-hop stripping and failover-chain dialing. Start: `forward.rs`.
 - **`CONNECT` tunnel (MITM off)** — validates `host:port`, dials the failover chain, replies `200 Connection Established`, then relays opaque bytes. Start: `tunnel.rs`. Files: `../net.rs`.

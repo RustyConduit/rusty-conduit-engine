@@ -10,6 +10,9 @@ const SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("bind", Some("IP"), "IPv4 or IPv6 address to bind listeners to [default: 127.0.0.1]"),
     ("http-port", Some("PORT"), "HTTP/HTTPS proxy port, 0 to disable [default: 3128]"),
     ("socks-port", Some("PORT"), "SOCKS4/4a/5 proxy port, 0 to disable [default: 1080]"),
+    ("auth-user", Some("NAME"), "Username clients must present (HTTP Basic or SOCKS5; SOCKS4 is then refused). Needs a password [default: no authentication]"),
+    ("auth-password", Some("STR"), "Password clients must present (prefer the env var or a password file)"),
+    ("auth-password-file", Some("PATH"), "File containing the password clients must present (trailing newline is trimmed)"),
     ("max-connections", Some("N"), "Maximum concurrent client connections; excess connections are closed immediately, 0 = unlimited [default: 4096]"),
     ("tcp-keepalive", Some("DURATION"), "Idle time before TCP keepalive probes start on client and upstream sockets, 0 = disabled [default: 60s]"),
     ("tcp-keepalive-interval", Some("DURATION"), "Time between unanswered TCP keepalive probes [default: 10s]"),
@@ -17,6 +20,7 @@ const SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("allow", Some("RULE"), "Allowlist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist"),
     ("block", Some("RULE"), "Blocklist of destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"),
     ("block-list", Some("PATH"), "Blocklist file: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"),
+    ("block-private", None, "Block private, loopback, link-local, and CGNAT networks. Same as adding them to --block, so --allow then only lists exceptions"),
     ("mitm-ca-cert", Some("PATH"), "Path to PEM-encoded CA certificate (enables MITM together with --mitm-ca-key)"),
     ("mitm-ca-key", Some("PATH"), "Path to PEM-encoded CA private key"),
     ("mitm-ca-p12", Some("PATH"), "Path to PKCS#12 (.p12/.pfx) CA bundle (enables MITM)"),
@@ -41,6 +45,9 @@ const SSH_SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("bind", Some("IP"), "IPv4 or IPv6 address to bind listeners to [default: 127.0.0.1]"),
     ("http-port", Some("PORT"), "HTTP/HTTPS proxy port, 0 to disable [default: 3128]"),
     ("socks-port", Some("PORT"), "SOCKS4/4a/5 proxy port, 0 to disable [default: 1080]"),
+    ("auth-user", Some("NAME"), "Username clients must present (HTTP Basic or SOCKS5; SOCKS4 is then refused). Needs a password [default: no authentication]"),
+    ("auth-password", Some("STR"), "Password clients must present (prefer the env var or a password file)"),
+    ("auth-password-file", Some("PATH"), "File containing the password clients must present (trailing newline is trimmed)"),
     ("max-connections", Some("N"), "Maximum concurrent client connections; excess connections are closed immediately, 0 = unlimited [default: 4096]"),
     ("tcp-keepalive", Some("DURATION"), "Idle time before TCP keepalive probes start on forward and reverse client and upstream sockets, 0 = disabled [default: 60s]"),
     ("tcp-keepalive-interval", Some("DURATION"), "Time between unanswered TCP keepalive probes [default: 10s]"),
@@ -48,6 +55,7 @@ const SSH_SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("allow", Some("RULE"), "Allowlist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. When combined with --block, serves as exceptions to the blocklist"),
     ("block", Some("RULE"), "Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated. Combine with --allow to carve out exceptions"),
     ("block-list", Some("PATH"), "Blocklist file for the forward proxy: domain list, hosts file, or AdGuard DNS filter; repeatable or comma-separated. Re-read when it changes. Use --allow for exceptions"),
+    ("block-private", None, "Block private, loopback, link-local, and CGNAT networks for the forward proxy. Same as adding them to --block, so --allow then only lists exceptions"),
     ("mitm-ca-cert", Some("PATH"), "Path to PEM-encoded CA certificate (enables MITM together with --mitm-ca-key)"),
     ("mitm-ca-key", Some("PATH"), "Path to PEM-encoded CA private key"),
     ("mitm-ca-p12", Some("PATH"), "Path to PKCS#12 (.p12/.pfx) CA bundle (enables MITM)"),
@@ -76,6 +84,8 @@ mod plain {
         #[command(flatten)]
         pub listen: SharedListenFlags,
         #[command(flatten)]
+        pub auth: SharedAuthFlags,
+        #[command(flatten)]
         pub connection: SharedConnectionFlags,
         #[command(flatten)]
         pub mitm_log: SharedMitmLogFlags,
@@ -94,6 +104,8 @@ mod ssh {
         pub config: SharedConfigFlag,
         #[command(flatten)]
         pub listen: SharedListenFlags,
+        #[command(flatten)]
+        pub auth: SharedAuthFlags,
         #[command(flatten)]
         pub connection: SharedConnectionFlags,
         #[command(flatten)]
@@ -159,6 +171,8 @@ fn switch_prefix_matches_the_family_contract() {
             #[command(flatten)]
             pub listen: SharedListenFlags,
             #[command(flatten)]
+            pub auth: SharedAuthFlags,
+            #[command(flatten)]
             pub connection: SharedConnectionFlags,
             #[command(flatten)]
             pub mitm_log: SharedMitmLogFlags,
@@ -177,12 +191,18 @@ fn ssh_variant_matches_the_family_contract() {
 }
 
 #[test]
-fn values_parse_from_flags_and_debug_redacts_the_passphrase() {
+fn values_parse_from_flags_and_debug_redacts_secrets() {
     use clap::Parser;
     let cli = plain::Cli::try_parse_from([
         "x",
         "--bind",
         "0.0.0.0",
+        "--auth-user",
+        "alice",
+        "--auth-password",
+        "hunter2",
+        "--auth-password-file",
+        "pw.txt",
         "--tcp-keepalive",
         "90s",
         "--allow",
@@ -191,6 +211,7 @@ fn values_parse_from_flags_and_debug_redacts_the_passphrase() {
         "lists/a.txt,b.txt",
         "--block-list",
         "c.txt",
+        "--block-private",
         "--mitm-ca-passphrase",
         "s3cret",
         "--mitm-insecure",
@@ -208,8 +229,22 @@ fn values_parse_from_flags_and_debug_redacts_the_passphrase() {
         cli.connection.block_list,
         ["lists/a.txt", "b.txt", "c.txt"].map(std::path::PathBuf::from)
     );
+    assert!(cli.connection.block_private);
     assert!(cli.mitm_log.mitm_insecure);
+    assert_eq!(cli.auth.auth_user.as_deref(), Some("alice"));
+    assert_eq!(cli.auth.auth_password.as_deref(), Some("hunter2"));
+    assert_eq!(cli.auth.auth_password_file, Some("pw.txt".into()));
     let debug = format!("{cli:?}");
+    assert!(!debug.contains("hunter2"), "{debug}");
     assert!(!debug.contains("s3cret"), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
+}
+
+#[test]
+fn password_values_from_the_environment_are_hidden_in_help() {
+    let cmd = plain::Cli::command();
+    for long in ["auth-password", "mitm-ca-passphrase"] {
+        let arg = cmd.get_arguments().find(|a| a.get_long() == Some(long));
+        assert!(arg.unwrap().is_hide_env_values_set(), "--{long}");
+    }
 }

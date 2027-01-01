@@ -26,7 +26,11 @@
 //! connection, bodies are streamed frame by frame, and every access record carries the
 //! `rule`, `profile`, and redacted `upstream` of the routing decision.
 //!
-//! Errors the proxy generates itself (`400`, `403`, `502`, `504`) are HTML pages rendered
+//! With inbound authentication set ([`HttpProxy::with_auth`]), every request on a client
+//! connection, `CONNECT` included, needs `Proxy-Authorization: Basic` and is otherwise answered
+//! with `407` before it is parsed, routed, or intercepted.
+//!
+//! Errors the proxy generates itself (`400`, `403`, `407`, `502`, `504`) are HTML pages rendered
 //! from an [`ErrorPageTemplate`] ([`HttpProxy::with_error_page`]). Responses from an upstream
 //! origin server, error statuses included, are streamed back unchanged.
 //!
@@ -52,6 +56,7 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
+use hyper::header::{HeaderValue, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -60,13 +65,14 @@ use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::logging::{log_debug, AccessLogger, HttpAccessRecord, Logger};
+use crate::auth::{InboundAuth, PROXY_AUTHENTICATE_BASIC};
+use crate::logging::{log_debug, strip_userinfo, AccessLogger, HttpAccessRecord, Logger};
 use crate::router::{RouteDecision, RouteRequest};
 use crate::routing::{
     resolve_route_async, Inbound, PinnedRouting, RouteResolver, RoutingCounters, TrafficTracker,
 };
 use crate::server::{Connection, RoutingState, SharedRouting};
-use crate::upstream::DialError;
+use crate::upstream::{is_non_canonical_ipv4, DialError};
 use mitm_tunnel::{MitmConnect, MitmInterceptor};
 
 /// Boxed error type used by proxied bodies.
@@ -85,7 +91,8 @@ pub struct ConnectTarget {
 
 impl ConnectTarget {
     /// Parse a `CONNECT` authority (`host:port`, `[v6]:port`). The port is mandatory and
-    /// must be non-zero; userinfo, paths, and whitespace are rejected.
+    /// must be non-zero; userinfo, paths, whitespace, and IPv4 addresses not written as four
+    /// plain decimal octets (`127.1`, `0x7f.0.0.1`) are rejected.
     pub fn parse(authority: &str) -> Option<Self> {
         let (host, port) = authority.rsplit_once(':')?;
         let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
@@ -95,7 +102,7 @@ impl ConnectTarget {
             None => host,
         };
         let invalid = |c: char| c.is_whitespace() || matches!(c, '/' | '@' | '[' | ']');
-        if host.is_empty() || host.chars().any(invalid) {
+        if host.is_empty() || host.chars().any(invalid) || is_non_canonical_ipv4(host) {
             return None;
         }
         Some(Self {
@@ -134,6 +141,8 @@ pub struct HttpProxy {
     pub(crate) error_page: ErrorPageTemplate,
     /// HTTP/1.1 header-read timeout (`None` = unbounded).
     pub(crate) header_read_timeout: Option<Duration>,
+    /// Credentials clients must present (`None` = no authentication).
+    pub(crate) auth: Option<InboundAuth>,
 }
 
 impl fmt::Debug for HttpProxy {
@@ -143,6 +152,7 @@ impl fmt::Debug for HttpProxy {
             .field("mitm", &self.mitm.is_some())
             .field("error_page", &self.error_page)
             .field("header_read_timeout", &self.header_read_timeout)
+            .field("auth", &self.auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -166,6 +176,7 @@ impl HttpProxy {
             mitm: None,
             error_page: ErrorPageTemplate::builtin(),
             header_read_timeout: Some(DEFAULT_HEADER_READ_TIMEOUT),
+            auth: None,
         }
     }
 
@@ -175,6 +186,18 @@ impl HttpProxy {
     pub fn with_header_read_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.header_read_timeout = timeout;
         self
+    }
+
+    /// Require `auth` on every forward request and `CONNECT` (`None`, the default, serves
+    /// anyone). Requests decrypted inside an authenticated `CONNECT` need no credentials.
+    pub fn with_auth(mut self, auth: Option<InboundAuth>) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Whether clients must authenticate.
+    pub fn auth_enabled(&self) -> bool {
+        self.auth.is_some()
     }
 
     /// Render every proxy-generated error (forward, `CONNECT`, and decrypted MITM requests)
@@ -273,7 +296,14 @@ pub(crate) struct RequestCtx {
 }
 
 impl RequestCtx {
-    async fn dispatch(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn dispatch(&self, mut req: Request<Incoming>) -> Response<ProxyBody> {
+        if let Some(auth) = &self.proxy.auth {
+            if !auth.verify_headers(req.headers()) {
+                return self.auth_required(&req);
+            }
+            // The credentials are for this proxy only.
+            req.headers_mut().remove(PROXY_AUTHORIZATION);
+        }
         if req.method() != Method::CONNECT {
             return forward::handle(self, req).await;
         }
@@ -281,6 +311,37 @@ impl RequestCtx {
             Some(mitm) => self.mitm_connect(mitm, req).await,
             None => tunnel::handle(self, req).await,
         }
+    }
+
+    /// `407` for a request without the right credentials, and its access record.
+    fn auth_required(&self, req: &Request<Incoming>) -> Response<ProxyBody> {
+        let status = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+        let (proto, mitm) = if req.method() == Method::CONNECT {
+            ("https", self.proxy.mitm.is_some())
+        } else {
+            ("http", false)
+        };
+        let target = strip_userinfo(&req.uri().to_string()).into_owned();
+        self.access_guard(proto, mitm, req.method().as_str(), target)
+            .set_status(status);
+        if req.headers().contains_key(PROXY_AUTHORIZATION) {
+            self.proxy.logger.info(format!(
+                "HTTP request from {} refused: wrong proxy credentials",
+                self.peer
+            ));
+        } else {
+            log_debug!(
+                self.proxy.logger,
+                "HTTP request from {} refused: no proxy credentials",
+                self.peer
+            );
+        }
+        let mut resp = self.error(status, "proxy authentication required", None);
+        resp.headers_mut().insert(
+            PROXY_AUTHENTICATE,
+            HeaderValue::from_static(PROXY_AUTHENTICATE_BASIC),
+        );
+        resp
     }
 
     /// Answer a MITM `CONNECT` with `200` and intercept the upgraded stream, unless the matched
@@ -605,6 +666,7 @@ pub(crate) fn failed_route(state: &RoutingState, d: &RouteDecision) -> (String, 
 mod tests {
     use super::*;
     use crate::logging::{AccessLogConfig, LogFormat, LogLevel};
+    use crate::upstream::{CANONICAL_HOSTS, NON_CANONICAL_IPV4};
     use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, TcpStream};
 
@@ -685,6 +747,14 @@ mod tests {
             "host/path:443",
         ] {
             assert_eq!(ConnectTarget::parse(bad), None, "{bad}");
+        }
+        for host in NON_CANONICAL_IPV4 {
+            let bad = format!("{host}:443");
+            assert_eq!(ConnectTarget::parse(&bad), None, "{bad}");
+        }
+        for host in CANONICAL_HOSTS {
+            let target = ConnectTarget::parse(&format!("{host}:443")).unwrap();
+            assert_eq!(target.host, host.trim_matches(['[', ']']));
         }
     }
 

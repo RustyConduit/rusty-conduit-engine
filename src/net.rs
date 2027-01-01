@@ -9,15 +9,17 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::time::Instant;
 
 use crate::filter::{
-    access_denied_error, normalize_domain, AccessDenied, CompiledFilter, HostFilter,
+    access_denied_error, canonical_ip, normalize_domain, AccessDenied, CompiledFilter, HostFilter,
 };
 
 /// Default timeout for establishing an upstream TCP connection.
@@ -88,6 +90,81 @@ impl std::fmt::Display for KeepaliveSettings {
     }
 }
 
+/// Addresses a `direct` dial must not reach, because the proxy itself listens there: a request
+/// for one of them would come straight back in and loop.
+///
+/// Clones share the registered addresses, so a guard handed to the dialers first
+/// ([`DialerOptions::self_loop_guard`]) also covers listeners registered later, once their
+/// ephemeral ports are known ([`Server::register_self_loop_guard`]), and can be handed on to
+/// every reloaded snapshot.
+///
+/// An address is matched like the self-loop check at validation: same port, and the same IP
+/// (IPv4-mapped IPv6 counts as IPv4). A listener on `0.0.0.0` or `::` also covers every loopback
+/// address, and dialing `0.0.0.0` or `::` reaches a loopback listener. This machine's other
+/// addresses are not known here, so a listener on `0.0.0.0` is not recognized by them.
+///
+/// [`DialerOptions::self_loop_guard`]: crate::upstream::DialerOptions::self_loop_guard
+/// [`Server::register_self_loop_guard`]: crate::server::Server::register_self_loop_guard
+#[derive(Debug, Clone, Default)]
+pub struct SelfLoopGuard {
+    registered: Arc<ArcSwap<Vec<SocketAddr>>>,
+    /// Addresses of this clone only.
+    own: Vec<SocketAddr>,
+}
+
+impl SelfLoopGuard {
+    /// A guard with no addresses yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add `addrs`, for every clone of this guard.
+    pub fn register(&self, addrs: impl IntoIterator<Item = SocketAddr>) {
+        let addrs: Vec<SocketAddr> = addrs.into_iter().collect();
+        self.registered.rcu(|current| {
+            let mut all = Vec::clone(current);
+            for addr in &addrs {
+                if !all.contains(addr) {
+                    all.push(*addr);
+                }
+            }
+            all
+        });
+    }
+
+    /// A clone that also covers `addrs`, without adding them to `self` or its other clones.
+    pub(crate) fn with_own(&self, addrs: &[SocketAddr]) -> Self {
+        let mut guard = self.clone();
+        guard.own.extend_from_slice(addrs);
+        guard
+    }
+
+    /// Whether dialing `target` reaches one of the addresses.
+    pub fn is_listener(&self, target: SocketAddr) -> bool {
+        let hit = |addrs: &[SocketAddr]| addrs.iter().any(|l| reaches_listener(target, *l));
+        hit(&self.own) || hit(&self.registered.load())
+    }
+
+    /// Refuse `host` if any address in `resolved` is a listener.
+    fn check(&self, host: &str, resolved: &[SocketAddr]) -> io::Result<()> {
+        match resolved.iter().find(|a| self.is_listener(**a)) {
+            Some(addr) => Err(access_denied_error(AccessDenied(format!(
+                "destination {host} is this proxy's own listener {addr}"
+            )))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether a connection to `target` arrives at a socket bound to `listener`.
+fn reaches_listener(target: SocketAddr, listener: SocketAddr) -> bool {
+    let (to, bound) = (canonical_ip(target.ip()), canonical_ip(listener.ip()));
+    target.port() == listener.port()
+        && (to == bound
+            || (bound.is_unspecified() && (to.is_loopback() || to.is_unspecified()))
+            || (to.is_unspecified() && bound.is_loopback()))
+}
+
 /// Configure a freshly dialed upstream socket: `TCP_NODELAY` plus optional keepalive.
 ///
 /// A keepalive failure is not fatal: the connection still works, it just will not probe.
@@ -134,15 +211,18 @@ pub async fn connect_upstream_filtered(
     filter: Option<&HostFilter>,
     keepalive: Option<&KeepaliveSettings>,
 ) -> io::Result<TcpStream> {
-    connect_with_filter(host, port, timeout, filter.map(DialFilter::Scan), keepalive).await
+    let filter = filter.map(DialFilter::Scan);
+    connect_with_filter(host, port, timeout, filter, None, keepalive).await
 }
 
-/// Like [`connect_upstream_filtered`], answering domain rules from the compiled index.
+/// Like [`connect_upstream_filtered`], answering domain rules from the compiled index and
+/// refusing the addresses of `guard`.
 pub(crate) async fn connect_upstream_compiled(
     host: &str,
     port: u16,
     timeout: Duration,
     filter: Option<&CompiledFilter>,
+    guard: Option<&SelfLoopGuard>,
     keepalive: Option<&KeepaliveSettings>,
 ) -> io::Result<TcpStream> {
     connect_with_filter(
@@ -150,6 +230,7 @@ pub(crate) async fn connect_upstream_compiled(
         port,
         timeout,
         filter.map(DialFilter::Compiled),
+        guard,
         keepalive,
     )
     .await
@@ -186,22 +267,26 @@ impl<'a> DialFilter<'a> {
     }
 }
 
-/// Shared dial body: check the destination against `filter` (if any), then resolve and dial.
+/// Shared dial body: check the destination against `filter` and every address to dial against
+/// `guard` (if any), then dial.
 async fn connect_with_filter(
     host: &str,
     port: u16,
     timeout: Duration,
     filter: Option<DialFilter<'_>>,
+    guard: Option<&SelfLoopGuard>,
     keepalive: Option<&KeepaliveSettings>,
 ) -> io::Result<TcpStream> {
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
+    let check_loop = |addrs: &[SocketAddr]| guard.map_or(Ok(()), |g| g.check(host, addrs));
 
     let deadline = Instant::now() + timeout;
     let Some(f) = filter else {
         if let Ok(ip) = host.parse::<IpAddr>() {
+            check_loop(&[SocketAddr::new(ip, port)])?;
             let stream =
                 tokio::time::timeout(timeout, TcpStream::connect(SocketAddr::new(ip, port)))
                     .await
@@ -209,6 +294,7 @@ async fn connect_with_filter(
             return prepare_upstream(stream, keepalive);
         }
         let resolved = resolve_within(host, port, deadline, timeout).await?;
+        check_loop(&resolved)?;
         let stream = connect_happy_eyeballs(resolved, deadline, host, port, timeout).await?;
         return prepare_upstream(stream, keepalive);
     };
@@ -217,6 +303,7 @@ async fn connect_with_filter(
 
     if let Ok(ip) = host.parse::<IpAddr>() {
         filter.check_ip(ip).map_err(access_denied_error)?;
+        check_loop(&[SocketAddr::new(ip, port)])?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let stream = tokio::time::timeout(remaining, TcpStream::connect(SocketAddr::new(ip, port)))
             .await
@@ -290,6 +377,7 @@ async fn connect_with_filter(
         }
     };
 
+    check_loop(&candidates)?;
     let stream = connect_happy_eyeballs(candidates, deadline, host, port, timeout).await?;
     prepare_upstream(stream, keepalive)
 }
@@ -521,6 +609,94 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn self_loop_guard_matches_listeners_by_port_and_address() {
+        let hit = |listener: &str, target: &str| {
+            let guard = SelfLoopGuard::new();
+            guard.register([listener.parse().unwrap()]);
+            guard.is_listener(target.parse().unwrap())
+        };
+        for (listener, target) in [
+            ("127.0.0.1:3128", "127.0.0.1:3128"),
+            ("127.0.0.1:3128", "[::ffff:127.0.0.1]:3128"),
+            ("127.0.0.1:3128", "0.0.0.0:3128"),
+            ("127.0.0.1:3128", "[::]:3128"),
+            ("192.0.2.1:3128", "192.0.2.1:3128"),
+            ("0.0.0.0:3128", "127.0.0.1:3128"),
+            ("0.0.0.0:3128", "127.9.9.9:3128"),
+            ("0.0.0.0:3128", "0.0.0.0:3128"),
+            ("[::]:3128", "[::1]:3128"),
+            ("[::]:3128", "127.0.0.1:3128"),
+            ("[::]:3128", "[::ffff:127.0.0.1]:3128"),
+        ] {
+            assert!(hit(listener, target), "{listener} {target}");
+        }
+        for (listener, target) in [
+            ("127.0.0.1:3128", "127.0.0.1:3129"),
+            ("127.0.0.1:3128", "127.0.0.2:3128"),
+            ("127.0.0.1:3128", "192.0.2.1:3128"),
+            ("192.0.2.1:3128", "127.0.0.1:3128"),
+            ("192.0.2.1:3128", "0.0.0.0:3128"),
+            ("0.0.0.0:3128", "192.0.2.1:3128"),
+        ] {
+            assert!(!hit(listener, target), "{listener} {target}");
+        }
+        assert!(!SelfLoopGuard::new().is_listener("127.0.0.1:1".parse().unwrap()));
+    }
+
+    #[test]
+    fn self_loop_guard_clones_share_registered_addresses_only() {
+        let addr = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        let shared = SelfLoopGuard::new();
+        let snapshot = shared.with_own(&[addr(1)]);
+        shared.register([addr(2), addr(2)]);
+        snapshot.register([addr(3)]);
+        for port in [1, 2, 3] {
+            assert!(snapshot.is_listener(addr(port)), "{port}");
+        }
+        assert!(!shared.is_listener(addr(1)));
+        assert!(shared.is_listener(addr(3)));
+        assert_eq!(shared.registered.load().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn self_loop_guard_applies_with_and_without_a_filter() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guard = SelfLoopGuard::new();
+        let rules = |r: &str| vec![r.parse().unwrap()];
+        let filters = [
+            None,
+            Some(HostFilter::Block(rules("192.0.2.0/24"))),
+            Some(HostFilter::Allow(rules("localhost"))),
+            Some(HostFilter::Allow(rules("127.0.0.0/8"))),
+        ]
+        .map(|f| f.map(CompiledFilter::new));
+        let dial = |host: &'static str, filter: usize| {
+            let timeout = Duration::from_secs(5);
+            let filter = filters[filter].as_ref();
+            connect_upstream_compiled(host, addr.port(), timeout, filter, Some(&guard), None)
+        };
+        let cases = [
+            ("127.0.0.1", 0),
+            ("localhost", 0),
+            ("127.0.0.1", 1),
+            ("localhost", 1),
+            ("localhost", 2),
+            ("127.0.0.1", 3),
+            ("localhost", 3),
+        ];
+        for (host, filter) in cases {
+            dial(host, filter).await.unwrap();
+        }
+        guard.register([addr]);
+        for (host, filter) in cases {
+            let err = dial(host, filter).await.unwrap_err();
+            assert!(crate::filter::is_access_denied(&err), "{host}: {err}");
+            assert!(err.to_string().contains("own listener"), "{err}");
+        }
+    }
 
     #[tokio::test]
     async fn relay_counts_bytes_in_both_directions() {

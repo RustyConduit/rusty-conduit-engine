@@ -9,7 +9,11 @@
 //! The reverse allow/block filter is handed to the direct dialer only (through
 //! [`DialerOptions`], not [`RoutingInput::filter`]): the dialer checks the requested name and
 //! every locally resolved IP, so an IP/CIDR-only allowlist still admits a hostname that
-//! resolves into it, and DNS-to-blocked-IP bypasses are refused.
+//! resolves into it, and DNS-to-blocked-IP bypasses are refused. Blocklists
+//! ([`ReverseProxyOptions::blocklists`]) are checked on every requested name.
+//!
+//! Clients on the remote side cannot bounce off this machine's proxies: dials to the reverse
+//! proxy's own listeners and to [`ReverseProxyOptions::extra_blocked_addrs`] are refused.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -17,10 +21,11 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::blocklist::BlocklistPolicy;
 use crate::filter::HostFilter;
 use crate::logging::Logger;
 use crate::mitm::MitmState;
-use crate::net::KeepaliveSettings;
+use crate::net::{KeepaliveSettings, SelfLoopGuard};
 use crate::routing::{
     RoutingInput, RoutingSetupError, RoutingState, SharedRouting, DEFAULT_CONNECT_TIMEOUT,
 };
@@ -62,6 +67,12 @@ pub struct ReverseProxyOptions {
     pub mitm_enabled: bool,
     /// TCP keepalive for upstream sockets (`None` = disabled).
     pub keepalive: Option<KeepaliveSettings>,
+    /// Blocklists checked on every requested host (`None` = none).
+    pub blocklists: Option<BlocklistPolicy>,
+    /// Addresses on this machine that reverse clients must not reach besides the reverse proxy's
+    /// own listeners, for example the forward proxy's listeners and the `ssh -D` port. Matched
+    /// like [`SelfLoopGuard`] matches listeners.
+    pub extra_blocked_addrs: Vec<SocketAddr>,
 }
 
 impl Default for ReverseProxyOptions {
@@ -74,6 +85,8 @@ impl Default for ReverseProxyOptions {
             filter: None,
             mitm_enabled: false,
             keepalive: Some(KeepaliveSettings::DEFAULT),
+            blocklists: None,
+            extra_blocked_addrs: Vec::new(),
         }
     }
 }
@@ -104,18 +117,23 @@ impl ReverseProxyOptions {
     }
 
     /// Reverse routing: every request egresses through `direct` (local DNS), with the reverse
-    /// allow/block filter enforced by the direct dialer, the configured keepalive, and the
-    /// default connect timeout.
+    /// allow/block filter enforced by the direct dialer, the blocklists, the configured
+    /// keepalive, and the default connect timeout. Its [`RoutingState::self_loop_guard`] holds
+    /// [`Self::extra_blocked_addrs`]; [`ReverseProxy::start`] adds the bound listeners.
     pub fn routing(&self) -> Result<RoutingState, RoutingSetupError> {
         let input = RoutingInput {
             filter: None,
+            blocklists: self.blocklists.clone(),
             mitm_enabled: self.mitm_enabled,
             keepalive: self.keepalive,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             ..RoutingInput::default()
         };
+        let guard = SelfLoopGuard::new();
+        guard.register(self.extra_blocked_addrs.iter().copied());
         let opts = DialerOptions {
             filter: self.filter.clone().map(Arc::new),
+            self_loop_guard: Some(Arc::new(guard)),
             ..DialerOptions::default()
         };
         RoutingState::from_input(&input, opts)
@@ -154,14 +172,17 @@ impl ReverseProxy {
 
         let routing = opts
             .routing()
-            .map_err(|e| format!("reverse proxy routing setup failed: {e}"))?
-            .shared();
-        let handlers = build_handlers(routing);
+            .map_err(|e| format!("reverse proxy routing setup failed: {e}"))?;
+        let guard = routing.self_loop_guard().cloned();
+        let handlers = build_handlers(routing.shared());
         let server = Server::bind(opts.listen_plan(), handlers, logger.clone())
             .await
             .map_err(|e| format!("reverse proxy: {e}"))?
             .with_max_connections(opts.max_connections)
             .with_tcp_keepalive(opts.keepalive);
+        if let Some(guard) = &guard {
+            server.register_self_loop_guard(guard);
+        }
 
         let mut forwards = Vec::new();
         for (role, local) in server.listeners() {

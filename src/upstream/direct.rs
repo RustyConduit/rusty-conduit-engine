@@ -5,13 +5,15 @@ use std::time::Duration;
 
 use super::{DialFuture, UpstreamDialer, UpstreamStream};
 use crate::filter::{CompiledFilter, HostFilter};
-use crate::net::{connect_upstream_compiled, KeepaliveSettings};
+use crate::net::{connect_upstream_compiled, KeepaliveSettings, SelfLoopGuard};
 
 /// Dials targets directly: OS DNS on every dial, `TCP_NODELAY`, optional TCP keepalive and
-/// optional destination [`HostFilter`] (checked on the name and every resolved IP).
+/// optional destination [`HostFilter`] (checked on the name and every resolved IP), and optional
+/// [`SelfLoopGuard`] (checked on every address to dial).
 #[derive(Debug, Clone, Default)]
 pub struct DirectDialer {
     filter: Option<Arc<CompiledFilter>>,
+    guard: Option<Arc<SelfLoopGuard>>,
     keepalive: Option<KeepaliveSettings>,
 }
 
@@ -24,6 +26,12 @@ impl DirectDialer {
     /// Enforce `filter` on the destination before connecting.
     pub fn with_filter(mut self, filter: Arc<HostFilter>) -> Self {
         self.filter = Some(Arc::new(CompiledFilter::new((*filter).clone())));
+        self
+    }
+
+    /// Refuse to connect to the addresses of `guard` (the proxy's own listeners).
+    pub fn with_self_loop_guard(mut self, guard: Arc<SelfLoopGuard>) -> Self {
+        self.guard = Some(guard);
         self
     }
 
@@ -43,6 +51,7 @@ impl UpstreamDialer for DirectDialer {
                 port,
                 timeout,
                 self.filter.as_deref(),
+                self.guard.as_deref(),
                 self.keepalive.as_ref(),
             )
             .await?;

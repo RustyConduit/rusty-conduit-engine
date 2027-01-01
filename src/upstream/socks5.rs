@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroizing;
 
 use super::{strip_brackets, with_timeout, DialFuture, UpstreamDialer, UpstreamStream};
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
@@ -28,7 +29,7 @@ const USER_PASS_VERSION: u8 = 0x01;
 pub struct Socks5Dialer {
     proxy_host: String,
     proxy_port: u16,
-    credentials: Option<(String, String)>,
+    credentials: Option<Zeroizing<(String, String)>>,
     keepalive: Option<KeepaliveSettings>,
 }
 
@@ -55,7 +56,7 @@ impl Socks5Dialer {
 
     /// Offer RFC 1929 username/password auth (in addition to no-auth).
     pub fn with_credentials(mut self, credentials: Option<(String, String)>) -> Self {
-        self.credentials = credentials;
+        self.credentials = credentials.map(Zeroizing::new);
         self
     }
 
@@ -81,7 +82,7 @@ impl UpstreamDialer for Socks5Dialer {
                     self.keepalive.as_ref(),
                 )
                 .await?;
-                handshake(&mut stream, self.credentials.as_ref(), &request).await?;
+                handshake(&mut stream, self.credentials.as_deref(), &request).await?;
                 Ok(UpstreamStream::Tcp(stream))
             })
             .await
@@ -180,7 +181,7 @@ where
     };
     let ulen = u8::try_from(user.len()).map_err(|_| too_long("username"))?;
     let plen = u8::try_from(pass.len()).map_err(|_| too_long("password"))?;
-    let mut msg = Vec::with_capacity(3 + user.len() + pass.len());
+    let mut msg = Zeroizing::new(Vec::with_capacity(3 + user.len() + pass.len()));
     msg.push(USER_PASS_VERSION);
     msg.push(ulen);
     msg.extend_from_slice(user.as_bytes());

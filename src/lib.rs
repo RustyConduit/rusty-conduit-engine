@@ -8,7 +8,7 @@
 //! Modules: the routing/profile model and compiled snapshots ([`routing`]), rule matching
 //! ([`router`]), upstream dialers ([`upstream`]), the HTTP/HTTPS ([`http`]) and
 //! SOCKS4/4a/5 ([`socks`]) protocol engines, HTTPS MITM ([`mitm`]), listeners and
-//! multiplexing ([`server`], [`mux`]), destination filtering ([`filter`]), subscribed
+//! multiplexing ([`server`], [`mux`]), optional inbound authentication ([`auth`]), destination filtering ([`filter`]), subscribed
 //! blocklists ([`blocklist`]), socket helpers ([`net`]), and logging ([`logging`]).
 //! Configuration-file loading stays in the CLIs.
 //!
@@ -16,6 +16,7 @@
 //! module still builds, and rules that use regex-based conditions fail to compile with an error
 //! that names the feature.
 
+pub mod auth;
 pub mod blocklist;
 pub mod filter;
 pub mod http;
