@@ -29,12 +29,12 @@
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [done] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
-- [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
+- [ongoing] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0006 delegated
+- Current position: phase-0006 executing
 - Next role: executor
-- Next action: execute phase-0006
+- Next action: finish phase-0006
 - Last verified evidence: planner verified phase-0005 workflow diff (8da86c1) and ruby YAML/SHA check (WORKFLOWS_OK)
 - Blockers: none
 
