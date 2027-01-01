@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0005
+- Last completed phase: phase-0006
 
 ## Execution
 - Execution mode: delegated
@@ -29,13 +29,13 @@
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [done] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
-- [ongoing] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
+- [done] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0006 executing
-- Next role: executor
-- Next action: finish phase-0006
-- Last verified evidence: planner verified phase-0005 workflow diff (8da86c1) and ruby YAML/SHA check (WORKFLOWS_OK)
+- Current position: phase-0006 done
+- Next role: planner
+- Next action: review phase-0006 and continue
+- Last verified evidence: full verification suite exits 0 (366 tests with `--all-features`, PURE_RUST_CRYPTO_OK)
 - Blockers: none
 
 ## Review
@@ -58,3 +58,4 @@
 - planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
 - phase-0005 done: actions pinned to commit SHAs, least-privilege `ci.yml` and `release.yml` tokens, no build cache for shipped CLI binaries
 - planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
+- phase-0006 done: divergence-ledger entries `M-32` to `M-42`, DOX contracts updated for phases 1-5, full verification suite passes
