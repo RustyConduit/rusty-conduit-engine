@@ -278,7 +278,7 @@ When the user requests a durable behavior change, record it here or in the relev
 - **Shared CLI workflows** — reusable CI (lint, code-doc check, crypto check, test matrix, Linux release build with the glibc check, Docker build) and release (tag-vs-`Cargo.toml` guard, six platform archives with a glibc 2.35 floor on Linux, SHA256SUMS, GitHub Release, multi-arch GHCR image) called by the three CLIs at a pinned SHA. Start: `.github/workflows/cli-release.yml`. Files: `.github/workflows/cli-ci.yml`.
 - **Integration tests** — end-to-end tests of counters, the custom resolver, MITM (including HTTP/2 upstream reconnects), and proxy error pages. Start: `tests/traffic_counters.rs`. Files: `tests/route_resolver.rs`, `tests/mitm_counters.rs`, `tests/mitm_h2_upstream_reconnect.rs`, `tests/error_pages.rs`.
 - **Routing benchmark** — times `Router::route` over 100 / 1000 / 5000 generated rules (host, wildcard, mixed, URL); run with `cargo run --release --example route_bench`. Start: `examples/route_bench.rs`.
-- **Divergence ledger and open items** — recorded differences from each consumer's former copy and engine changes every consumer inherits, plus open decisions and proposed designs. Start: `docs/DIVERGENCE-LEDGER.md`. Files: `docs/TODO.md`, `docs/HOST-OVERRIDES.md` (proposed host overrides).
+- **Documentation & ledger** — marketing README, architecture & module guide, development/benchmark guide, divergence ledger, proposed host overrides, and open items. Start: `README.md`. Files: `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/DIVERGENCE-LEDGER.md`, `docs/HOST-OVERRIDES.md`, `docs/TODO.md`.
 
 ## Child DOX Index
 

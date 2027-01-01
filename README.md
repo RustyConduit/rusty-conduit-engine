@@ -1,79 +1,67 @@
 # rusty-conduit-engine
 
-The shared proxy and routing engine behind the rusty-conduit CLI family.
+**The shared pure-Rust proxy, routing, blocklist, and HTTPS MITM engine powering every RustyConduit tool.**
 
-Website: [rustyconduit.lazyway.io](https://rustyconduit.lazyway.io/), with guides and use cases for the whole family.
+[![Release](https://img.shields.io/github/v/release/RustyConduit/rusty-conduit-engine)](https://github.com/RustyConduit/rusty-conduit-engine/releases)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/website-rustyconduit.lazyway.io-2563eb)](https://rustyconduit.lazyway.io/)
+
+[Releases](https://github.com/RustyConduit/rusty-conduit-engine/releases) · [Architecture & Modules](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) · [Divergence Ledger](docs/DIVERGENCE-LEDGER.md) · [Website](https://rustyconduit.lazyway.io/)
 
 > [!IMPORTANT]
 > **For development, testing, labs, and homelabs.** These tools are well tested and built
 > with care, but nothing here is promised to be production-ready, and the proxies have **no
 > inbound authentication**. Keep them on loopback or a private network you control.
 
-## Purpose
+---
 
-`rusty-conduit-engine` is a library-only Rust crate (`rusty_conduit_engine`) that holds the
-HTTP/HTTPS and SOCKS proxy engine, the routing types, and the optional HTTPS MITM support shared by
-the rusty-conduit command-line tools. Keeping one engine means a fix or feature lands once and every
-tool gets it.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/RustyConduit/rusty-conduit-series/main/site/img/hero.svg" alt="RustyConduit family architecture: clients connect over HTTP, HTTPS, or SOCKS into the shared engine used by rusty-conduit, rusty-conduit-ssh, rusty-conduit-switch, and the desktop app">
+</p>
 
-## Consumers
+## Highlights
 
-- [`rusty-conduit`](../rusty-conduit)
-- [`rusty-conduit-ssh`](../rusty-conduit-ssh)
-- [`rusty-conduit-switch`](../rusty-conduit-switch)
+- **One shared engine across the family:** HTTP/1.1 & HTTP/2 forwarding, HTTPS `CONNECT`, SOCKS4/4a/5, and single-port first-byte protocol multiplexing live in one library crate (`rusty_conduit_engine`), so fixes and features land once for every product.
+- **Lock-free hot-reload routing & failover:** Compile ordered rules, failover chains, and live per-profile / per-rule traffic counters into immutable `RoutingState` snapshots swapped atomically via `arc-swap`.
+- **Fast shared blocklists:** Merge domain lists, hosts files, and AdGuard DNS filters into a single deduplicated table (~2M domains in ~25 MB RAM, ~0.1 µs per lookup) shared across multiple running proxies and reloaded without dropping connections.
+- **Extensible for embedders:** Plug in custom upstream transports (such as SSH channels) as API-only `external` dialers, override decisions with `RouteResolver`, and subscribe to structured `AccessRecord` telemetry.
+- **Pure-Rust TLS & crypto:** Built strictly on `rustls` + `ring`, `rcgen`, `x509-parser`, and `p12-keystore`. OpenSSL (`openssl-sys`) and `aws-lc-sys` are forbidden and blocked in CI.
+- **No CLI bloat by default:** Keeps argument parsing, config files, and file watchers out of the core crate (`cli-support`, `import`, and `test-support` are opt-in features).
 
-CLI-only concerns (argument parsing, config file formats, file watching) stay in those tools; the
-engine does not depend on `clap`, `toml`, or `notify`.
+## Products built on this engine
 
-## Features
+| Product | How it uses `rusty-conduit-engine` |
+| :--- | :--- |
+| [**RustyConduit Desktop App**](https://github.com/RustyConduit/rusty-conduit-gui) | Embeds the engine directly in-process for Proxies, live topology telemetry, shared blocklists, SSH dialers (`external`), and AirSwitch `.bak` import (`import`) |
+| [**rusty-conduit**](https://github.com/RustyConduit/rusty-conduit) | Single-binary direct proxy CLI with blocklists, filters, structured logs, and opt-in MITM (`cli-support`) |
+| [**rusty-conduit-ssh**](https://github.com/RustyConduit/rusty-conduit-ssh) | Forward proxy over an `ssh -D` external dialer plus the engine's `ReverseProxy` for `ssh -R` (`cli-support`) |
+| [**rusty-conduit-switch**](https://github.com/RustyConduit/rusty-conduit-switch) | Full Auto Switch router with failover, `SIGHUP` / file-watch hot reload, and AirSwitch import (`cli-support`, `import`) |
 
-- `routing` (default): regex-based rule matching (pulls in `regex`). It covers `host_wildcard`,
-  `host_regex`, `url_wildcard`, `url_regex`, and wildcard `bypass` hosts.
+## Embed in your Rust project
 
-With `--no-default-features`, every module still builds, including `RoutingState` and the
-`RouteResolver` trait. Rules that use a regex-based condition then fail to compile, with an error
-that names the `routing` feature. Exact-host, CIDR/IP, port, host-level, weekday, time, keyword,
-inbound, and `<local>`/IP/CIDR bypass conditions keep working.
+Pin to a release tag in `Cargo.toml` (all RustyConduit products pin to the same tag):
 
-## Modules
-
-`routing` (profile and rule model, `RoutingState` snapshots, counters, `RouteResolver`), `router`
-(rule matching and validation), `upstream` (direct, HTTP, SOCKS4a/5, block, and external dialers),
-`http`, `socks`, `mitm` (HTTPS MITM, CA loading from files or PEM bytes), `server` and `mux`
-(listeners), `filter`, `blocklist`, `net`, and `logging` (log lines and the `AccessRecord` sink).
-`blocklist` blocks the domains on large third-party lists (domain lists, hosts files, AdGuard DNS
-filters), which several proxies can share and which can be replaced while they run.
-
-## Pure-Rust crypto policy
-
-TLS and certificate handling use `rustls` with the `ring` provider, plus `rcgen`, `x509-parser`,
-and `p12-keystore`. OpenSSL (`openssl-sys`) and `aws-lc` (`aws-lc-sys`) must never enter the
-dependency graph on any target platform. CI enforces this with:
-
-```sh
-python3 scripts/check-pure-rust-crypto.py
+```toml
+[dependencies]
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.9.0" }
 ```
 
-which prints `PURE_RUST_CRYPTO_OK` on success.
+Disable regex rule matching if you want a smaller footprint (`exact`, `cidr`, `port`, `weekday`, `time`, and `bypass` rules keep working):
 
-## Development
-
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo check --no-default-features
-cargo test
-cargo test --no-default-features
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
-python3 scripts/check-pure-rust-crypto.py
+```toml
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.9.0", default-features = false }
 ```
 
-## Divergence ledger and open items
+## Documentation
 
-[`docs/DIVERGENCE-LEDGER.md`](docs/DIVERGENCE-LEDGER.md) records every difference from each
-consumer's former copy, and every engine change consumers inherit, with its decision.
-[`docs/TODO.md`](docs/TODO.md) lists open items.
+| Guide | What's inside |
+| :--- | :--- |
+| **[Architecture & Modules](docs/ARCHITECTURE.md)** | Module layout, Cargo feature flags (`routing`, `cli-support`, `import`, `test-support`), `RouteResolver`, external dialers, blocklist memory model, and pure-Rust crypto policy |
+| **[Development Guide](docs/DEVELOPMENT.md)** | CI verification commands, pure-Rust crypto check, routing & blocklist benchmarks, and release tag workflow |
+| **[Divergence Ledger](docs/DIVERGENCE-LEDGER.md)** | Every engine behavior change and consumer divergence, with rationale |
+| **[Host Overrides Proposal](docs/HOST-OVERRIDES.md)** | Design notes for proposed host-override support |
+| **[TODO](docs/TODO.md)** | Open items and follow-ups |
 
 ## License
 
-BSD-3-Clause. See [`LICENSE`](LICENSE).
+BSD-3-Clause — see [LICENSE](LICENSE).
