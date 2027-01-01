@@ -19,7 +19,7 @@
 - Out: `src/http/`, `src/mitm/`, `src/import/`, `src/logging.rs`, `Cargo.toml`, `docs/`
 
 ## Sub-tasks
-1. [todo] In `FailoverDialer::dial` (`src/upstream/mod.rs:805-822`), return `Err(e)` immediately when `is_route_blocked(&e) || crate::filter::is_access_denied(&e)` — done when: a unit test with a 2-entry failover chain where entry 0 returns `AccessDenied` (e.g., `DirectDialer` with a block filter on `127.0.0.1`) proves entry 1 is never dialed and the returned error satisfies `filter::is_access_denied`.
+1. [todo] In `FailoverDialer::dial` (`src/upstream/mod.rs:805-822`), return `Err(e)` immediately when `is_route_blocked(&e) || crate::filter::is_access_denied(&e) || e.kind() == io::ErrorKind::InvalidInput` (preventing failover past filter denials or putting healthy proxies on cooldown for invalid client targets) — done when: unit tests with a 2-entry failover chain prove entry 1 is never dialed and no cooldown is recorded when entry 0 returns `AccessDenied` or `InvalidInput`, and the returned error preserves `filter::is_access_denied` / `InvalidInput`.
 2. [todo] Fix `BypassPattern::Local` (`src/router/condition.rs:789-793`) so `!ctx.host.contains('.')` applies only when `ctx.ip.is_none() && !ctx.host.contains(':')` — done when: unit tests verify `2606:4700:4700::1111` and `2001:db8::1` do NOT match `<local>`, while `127.0.0.1`, `::1`, `localhost`, and `intranet` still match `<local>`.
 3. [todo] Update `IpNet::contains` (`src/router/condition.rs:365-374`) to match `FilterRule::matches_ip` (`src/filter.rs:64-73`): check both raw `ip` and `canonical_ip(ip)` against `self.addr`/`self.prefix` (first verify no existing test intentionally asserts `::/0` excludes `::ffff:127.0.0.1`) — done when: a unit test confirms `::/0` matches `::ffff:127.0.0.1` and `127.0.0.0/8` still matches `::ffff:127.0.0.1`.
 4. [todo] Harden `src/socks/web_guard.rs` and `src/socks/mod.rs` (`guarded_first_chunk`) by adding `b"PRI "` to `HTTP_METHOD_PREFIXES`, classifying partial TLS ClientHello prefixes (`chunk[0] == 0x16` with `len < 6` where present bytes match `chunk[1] == 0x03`) as `TlsHello::Truncated`, and looping in `guarded_first_chunk` (bounded by a 200 ms deadline from first client byte and `GUARD_BUF_SIZE`, while continuing to forward upstream-to-client bytes concurrently in `tokio::select!`) whenever a default `RelayGuard::needs_more(&self, target, chunk) -> bool` method (default `false`, implemented for `WebGuard`) indicates the client bytes are still an incomplete HTTP method prefix or incomplete TLS ClientHello record — done when: tests prove 1-byte-at-a-time HTTP, 1-to-5-byte fragmented TLS ClientHello on port 443 and non-443 with `http/1.1` ALPN, and `PRI * HTTP/2.0\r\n` are blocked, while server-speaks-first protocols and `"SSH-2.0-..."` are allowed without delaying upstream banners.
@@ -30,8 +30,8 @@
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --no-default-features --locked -- -D warnings
-cargo test --locked upstream:: router::condition:: socks::
-cargo test --no-default-features --locked upstream:: router::condition:: socks::
+cargo test --locked -- upstream:: router::condition:: socks::
+cargo test --no-default-features --locked -- upstream:: router::condition:: socks::
 ```
 
 ## Escalate when

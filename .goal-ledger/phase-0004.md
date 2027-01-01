@@ -30,8 +30,8 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --no-default-features --locked -- -D warnings
 cargo clippy --all-targets --all-features --locked -- -D warnings
-cargo test --all-features --locked import:: mitm:: http:: logging:: routing::
-cargo test --no-default-features --locked mitm:: http:: logging:: routing::
+cargo test --all-features --locked -- import:: mitm:: http:: logging:: routing::
+cargo test --no-default-features --locked -- mitm:: http:: logging:: routing::
 python3 scripts/check-pure-rust-crypto.py
 ```
 

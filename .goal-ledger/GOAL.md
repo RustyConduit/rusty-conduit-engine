@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: none
+- Last completed phase: phase-0001
 
 ## Execution
 - Execution mode: delegated
@@ -24,7 +24,7 @@
 - Work upstream at start: none
 
 ## Phases
-- [needs-human — reason: sub-task 4 cannot pass as written: both `cargo test ... socks:: upstream::http::` lines in `## Verify` exit 1 with "error: unexpected argument 'upstream::http::' found" because cargo takes one test filter; the same commands with `--` before the filters pass (26 tests each). May the planner correct those two lines to `cargo test --locked -- socks:: upstream::http::` and `cargo test --no-default-features --locked -- socks:: upstream::http::`, and accept the phase?] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
+- [done] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
 - [todo] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [todo] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [todo] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
@@ -32,11 +32,11 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0001 needs-human
-- Next role: planner
-- Next action: resolve phase-0001 blocker
-- Last verified evidence: goal-ledger(approve) committed on goal/20270101-engine-zero-ux-security
-- Blockers: sub-task 4 cannot pass as written: both `cargo test ... socks:: upstream::http::` lines in `## Verify` exit 1 with "error: unexpected argument 'upstream::http::' found" because cargo takes one test filter; the same commands with `--` before the filters pass (26 tests each). May the planner correct those two lines to `cargo test --locked -- socks:: upstream::http::` and `cargo test --no-default-features --locked -- socks:: upstream::http::`, and accept the phase?
+- Current position: phase-0002 delegated
+- Next role: executor
+- Next action: execute phase-0002
+- Last verified evidence: phase-0001 diff reviewed and verify suite re-run (26 tests passed on default and --no-default-features, clippy/fmt clean)
+- Blockers: none
 
 ## Review
 - Reviewed by: none
@@ -49,3 +49,4 @@
 - user approved Gates A-C; created isolated branch goal/20270101-engine-zero-ux-security from main@cb856d178f1ce2fed88f91a29e070591258d8852
 - began execution; delegated phase-0001 to herdr-subagent claude (opus, effort=high)
 - phase-0001 code complete and tested; escalated because two `## Verify` commands are not valid cargo syntax
+- planner accepted phase-0001 (fixed `--` verify syntax in phases 1, 3, 4; added `InvalidInput` failover guard to phase-0003; approved port-0 rejection on CONNECT only) and delegated phase-0002 to herdr-subagent claude (opus, effort=high)
