@@ -21,17 +21,18 @@ How `rusty-conduit-engine` (`rusty_conduit_engine`) is structured, what each Car
 | `server` | Separate or single-port TCP listeners (`TCP_NODELAY`, 4096 listen backlog), connection limits, and graceful drain-on-shutdown (`Server`, `EngineHandlers`, `ShutdownReport`) |
 | `mux` | First-byte protocol sniffing to multiplex HTTP, SOCKS4/4a, and SOCKS5 on one port |
 | `http` | HTTP/1.1 & HTTP/2 forward proxy, opaque `CONNECT` tunnels, MITM interception path, and customizable HTML error pages (`ErrorPageTemplate`) |
+| `auth` | Optional inbound username and password (`InboundAuth`), checked by `http` (`407`, Basic) and `socks` (RFC 1929); SOCKS4/4a is refused when it is set |
 | `socks` | SOCKS4, SOCKS4a, and SOCKS5 `CONNECT` server with relay-guard hooks and optional web-traffic blocking |
 | `mitm` | User-supplied PEM or PKCS#12 CA loading, per-host leaf signing (`rcgen`), bounded leaf cache, upstream TLS verification modes (`bypass_hosts`, `insecure_hosts`) |
 | `routing` | Serde profile/rule model, `RoutingInput` compilation, immutable `RoutingState`, lock-free `SharedRouting` (`arc-swap`), `RouteResolver`, and live per-profile / per-rule traffic counters |
 | `router` | Table-wide first-match rule index (host keys, wildcards, regexes, CIDRs, ports, host levels, weekday/time, URL rules) and config validation |
 | `upstream` | Dialers for `direct`, `block`, `http`, `https`, `socks5`, `socks4a`, API-only `external` dialers, `FailoverDialer`, and `ProfileRegistry` |
 | `reverse` | Ephemeral loopback server (`ReverseProxy`) published over a remote forward (such as `ssh -R`) that egresses strictly through `direct` with its own filter |
-| `filter` | Destination allow/block rules (IP, CIDR, FQDN, `*.domain`) enforced on hostnames and resolved IPs (`CompiledFilter`) |
+| `filter` | Destination allow/block rules (IP, CIDR, FQDN, `*.domain`) enforced on hostnames and resolved IPs (`CompiledFilter`), and the private-network preset (`private_network_rules`) |
 | `blocklist` | Shared deduplicated domain table (`Blocklists`) parsing domain lists, hosts files, and AdGuard DNS filters, plus per-proxy selections, exceptions, and observers (`BlocklistPolicy`) |
-| `net` | OS-resolver dialing with RFC 8305 Happy Eyeballs, TCP keepalive tuning, `PrefixedStream`, and 32 KiB bidirectional relay |
+| `net` | OS-resolver dialing with RFC 8305 Happy Eyeballs, TCP keepalive tuning, refusal of dials to the proxy's own listeners (`SelfLoopGuard`), `PrefixedStream`, and 32 KiB bidirectional relay |
 | `logging` | 6-level diagnostic logger, buffered `text` (logfmt) / `json` (NDJSON) access log writers, and the structured `AccessRecord` embedder sink |
-| `cli_support` *(feature)* | `RLIMIT_NOFILE` raising (`fdlimit`), startup preflight checks, shutdown signals, `app_version!`, shared `[mitm]`/`[logging]` merge, `shared_cli_flags!`, and `--block-list` file watcher |
+| `cli_support` *(feature)* | `RLIMIT_NOFILE` raising (`fdlimit`), startup preflight checks, shutdown signals, `app_version!`, shared `[auth]`/`[mitm]`/`[logging]` merge, `shared_cli_flags!`, and `--block-list` file watcher |
 | `import` *(feature)* | AirSwitch / ZeroOmega / SwitchyOmega `.bak` converter and commented TOML renderer |
 | `test_support` *(feature)* | Hermetic test CA (`TestCa`), echo/HTTP/TLS test origins, TLS client, and log capture fixtures for consumer test suites |
 
@@ -50,7 +51,7 @@ How `rusty-conduit-engine` (`rusty_conduit_engine`) is structured, what each Car
 
 ## Extending the engine
 
-- **External dialers (`upstream`):** Embedders can register a custom `UpstreamDialer` under an API-only `external` profile (never accepted in config files). `rusty-conduit-ssh` uses this for its `ssh -D` tunnel; `rusty-conduit-gui` uses it to dial directly into pure-Rust `russh` channels.
+- **External dialers (`upstream`):** Embedders can register a custom `UpstreamDialer` under an API-only `external` profile (never accepted in config files). `rusty-conduit-ssh` and `rusty-conduit-gui` use it to dial directly into pure-Rust `russh` channels, or through the `ssh -D` port of an OpenSSH process.
 - **Custom route resolution (`RouteResolver`):** Implement `RouteResolver` to override or inspect routing decisions dynamically without mutating rules. `resolve_route_async` handles optional DNS resolution (`resolve_dns`) off the hot path.
 - **Live counters & hot reload:** Calling `RoutingState::with_counters_from` during a reload preserves `hits`, `active`, `bytes_in`, and `bytes_out` for profiles and rules that survive into the new config while dropping stale ones.
 - **Shared blocklists:** Multiple proxies can hold references to one `Blocklists` instance (~2M deduplicated domains in ~25 MB RAM, ~0.1 µs lookup) and hot-swap updated lists while connections remain open.

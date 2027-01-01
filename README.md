@@ -36,7 +36,7 @@
 | :--- | :--- |
 | [**RustyConduit Desktop App**](https://github.com/RustyConduit/rusty-conduit-gui) | Embeds the engine directly in-process for Proxies, live topology telemetry, shared blocklists, SSH dialers (`external`), and AirSwitch `.bak` import (`import`) |
 | [**rusty-conduit**](https://github.com/RustyConduit/rusty-conduit) | Single-binary direct proxy CLI with blocklists, filters, structured logs, and opt-in MITM (`cli-support`) |
-| [**rusty-conduit-ssh**](https://github.com/RustyConduit/rusty-conduit-ssh) | Forward proxy over an `ssh -D` external dialer plus the engine's `ReverseProxy` for `ssh -R` (`cli-support`) |
+| [**rusty-conduit-ssh**](https://github.com/RustyConduit/rusty-conduit-ssh) | Forward proxy over an `external` SSH dialer (built-in `russh`, or OpenSSH's `ssh -D`) plus the engine's `ReverseProxy` for `ssh -R` (`cli-support`) |
 | [**rusty-conduit-switch**](https://github.com/RustyConduit/rusty-conduit-switch) | Full Auto Switch router with failover, `SIGHUP` / file-watch hot reload, and AirSwitch import (`cli-support`, `import`) |
 
 ## Embed in your Rust project

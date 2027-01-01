@@ -11,7 +11,7 @@ app.test.net=http://192.168.0.123:8888
 
 A client using the proxy requests `https://app.test.net/`. The proxy routes the
 request as `app.test.net`, then dials `192.168.0.123:8888` instead. Through
-`rusty-conduit-ssh` that dial goes out over `ssh -D`, so the backend can sit on the
+`rusty-conduit-ssh` that dial goes out over the SSH tunnel, so the backend can sit on the
 SSH server's network. With MITM on and its CA trusted by the client, the browser gets
 a valid certificate for `app.test.net` even when the backend speaks plain HTTP.
 
