@@ -4,7 +4,7 @@
 - Goal ID: 20270101-engine-zero-ux-security
 - Outcome: Patch all verified zero-UX-impact security vulnerabilities and hardening gaps in `rusty-conduit-engine` (F-14, F-15, F-21, F-22, F-07, F-25, F-26, F-28, F-29, F-30, F-08) with regression tests and updated documentation.
 - Done when: All 6 phases pass their checks, `docs/DIVERGENCE-LEDGER.md` and affected DOX docs reflect every change, and the full CI verification suite (default, `--no-default-features`, `--all-features`, `rustdoc`, and `check-pure-rust-crypto.py`) exits 0.
-- Goal status: awaiting-acceptance
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: phase-0007
 
@@ -33,9 +33,9 @@
 - [done] phase-0007 — Strip userinfo from refused CONNECT debug log (Gate D remediation)
 
 ## Handoff
-- Current position: awaiting-acceptance (Gate D passed)
-- Next role: planner
-- Next action: await user acceptance and optional squash choice
+- Current position: completed
+- Next role: none
+- Next action: none
 - Last verified evidence: Gate D full CI matrix passed (336 unit + 31 integration --all-features, 279+26 default, 265+25 --no-default-features, rustdoc -D warnings, PURE_RUST_CRYPTO_OK)
 - Blockers: none
 
@@ -62,3 +62,4 @@
 - phase-0006 done: divergence-ledger entries `M-32` to `M-42`, DOX contracts updated for phases 1-5, full verification suite passes
 - Gate D review found raw `user:pass@` logged at DEBUG level in `src/http/tunnel.rs:43-47`; added planner remediation phase-0007
 - phase-0007 done; Gate D re-verified clean across full CI matrix; transitioned to awaiting-acceptance
+- user accepted finished goal; keeping commits and recording final goal-ledger(complete) commit
