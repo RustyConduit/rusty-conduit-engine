@@ -27,14 +27,14 @@
 - [done] phase-0001 — Validate SOCKS domains and HTTP CONNECT targets (F-14)
 - [done] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
-- [todo] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
+- [ongoing] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 - [todo] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0004 delegated
+- Current position: phase-0004 executing
 - Next role: executor
-- Next action: execute phase-0004
+- Next action: finish phase-0004
 - Last verified evidence: planner verified phase-0003 diff (66f9d7c) and re-ran verify suite (83 tests default, 75 with --no-default-features, clippy/fmt clean)
 - Blockers: none
 

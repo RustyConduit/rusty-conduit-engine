@@ -1,6 +1,6 @@
 # phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: none
 - Goal: Cap AirSwitch DAG flattening against OOM bombs, bound all config/CA/secret/error-page file reads with `is_file()` + `File::take`, strip URI userinfo from HTTP access logs and create log files with `0o600` on Unix, and zeroize MITM CA key/passphrase buffers.
