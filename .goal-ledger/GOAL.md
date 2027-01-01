@@ -28,13 +28,13 @@
 - [done] phase-0002 — Fix MITM SNI/Host policy confusion and H1 header timeout (F-15, F-25)
 - [done] phase-0003 — Fix FailoverDialer AccessDenied, `<local>` IPv6, IpNet, and WebGuard fragmentation (F-21, F-22, F-07, F-30)
 - [done] phase-0004 — Bound AirSwitch DAG flattening, file reads, log userinfo/perms, and CA zeroization (F-26, F-28, F-29, F-30)
-- [todo] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
+- [ongoing] phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0005 delegated
+- Current position: phase-0005 executing
 - Next role: executor
-- Next action: execute phase-0005
+- Next action: finish phase-0005
 - Last verified evidence: planner verified phase-0004 diff (7263b92, +1 line Cargo.lock) and re-ran verify suite (138 tests --all-features, 109 --no-default-features, PURE_RUST_CRYPTO_OK)
 - Blockers: none
 

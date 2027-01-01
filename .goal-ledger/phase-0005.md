@@ -1,6 +1,6 @@
 # phase-0005 — Harden engine and shared CLI GitHub Actions workflows (F-08)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: none
 - Goal: Eliminate mutable third-party action tags/branches, overly broad token permissions, and release build cache reuse across `.github/workflows/{ci,release,cli-ci,cli-release}.yml`.
@@ -18,7 +18,7 @@
 - Out: `src/`, `tests/`, `Cargo.toml`, `Cargo.lock`, `docs/`, `DOX.md`
 
 ## Sub-tasks
-1. [todo] Resolve the exact current 40-character commit SHA for each referenced GitHub Action tag/branch using `git ls-remote https://github.com/<owner>/<repo>.git` (dereferencing annotated tags `refs/tags/<tag>^{}` when present, falling back to `refs/tags/<tag>` or `refs/heads/<branch>`) and record the exact `repo@sha # ref` mapping in `## Evidence` — done when: every distinct action reference across the four workflow files has a verified 40-hex-char commit SHA.
+1. [ongoing] Resolve the exact current 40-character commit SHA for each referenced GitHub Action tag/branch using `git ls-remote https://github.com/<owner>/<repo>.git` (dereferencing annotated tags `refs/tags/<tag>^{}` when present, falling back to `refs/tags/<tag>` or `refs/heads/<branch>`) and record the exact `repo@sha # ref` mapping in `## Evidence` — done when: every distinct action reference across the four workflow files has a verified 40-hex-char commit SHA.
 2. [todo] Update `.github/workflows/ci.yml` (add top-level `permissions: contents: read`) and `.github/workflows/release.yml` (change top-level `permissions` to `contents: read` and add job-level `permissions: contents: write` on the `release` job only), pinning every `uses:` to its resolved 40-char SHA with `# <ref>` comment — done when: both files parse cleanly as YAML and contain no unpinned `uses:` references.
 3. [todo] Update `.github/workflows/cli-ci.yml` and `.github/workflows/cli-release.yml`: pin every `uses:` to its resolved 40-char SHA with `# <ref>` comment, and remove `Swatinem/rust-cache` from `cli-release.yml`'s `build` job so shipped release binaries compile cleanly without restored cache (keep `Swatinem/rust-cache`, SHA-pinned, in `cli-release.yml`'s `verify` job and in `cli-ci.yml`) — done when: both files parse cleanly, contain zero unpinned `uses:` lines, and `cli-release.yml`'s `build` job has no `rust-cache` step.
 4. [todo] Validate all four workflow YAML files with `ruby -ryaml` (and `actionlint` if Docker is running) and confirm zero unpinned `uses:` references — done when: the `## Verify` command exits 0 and prints `WORKFLOWS_OK`.
