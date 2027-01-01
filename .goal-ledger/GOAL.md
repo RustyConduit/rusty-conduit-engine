@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0002 done
-- Next role: planner
-- Next action: review phase-0002 and continue
-- Last verified evidence: phase-0002 `## Verify` block and the full CI check list exit 0
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003
+- Last verified evidence: planner verified phase-0002 diff (6767107) and re-ran verify suite (30 unit + 11 mitm_counters + 7 mitm_h2_upstream_reconnect passed on default and --no-default-features)
 - Blockers: none
 
 ## Review
@@ -51,3 +51,4 @@
 - phase-0001 code complete and tested; escalated because two `## Verify` commands are not valid cargo syntax
 - planner accepted phase-0001 (fixed `--` verify syntax in phases 1, 3, 4; added `InvalidInput` failover guard to phase-0003; approved port-0 rejection on CONNECT only) and delegated phase-0002 to herdr-subagent claude (opus, effort=high)
 - phase-0002 done: SNI and decrypted-host policy checks, `AllowInsecureHosts` pinned to the `CONNECT` host, MITM HTTP/1.1 header timeout
+- planner accepted phase-0002 and delegated phase-0003 to herdr-subagent claude (opus, effort=high)
