@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update Divergence Ledger, DOX contracts, and run full verification
 
 ## Handoff
-- Current position: phase-0003 done
-- Next role: planner
-- Next action: review phase-0003 and continue
-- Last verified evidence: phase-0003 `## Verify` exits 0 (83 tests default, 75 with --no-default-features) and the full CI matrix passes
+- Current position: phase-0004 delegated
+- Next role: executor
+- Next action: execute phase-0004
+- Last verified evidence: planner verified phase-0003 diff (66f9d7c) and re-ran verify suite (83 tests default, 75 with --no-default-features, clippy/fmt clean)
 - Blockers: none
 
 ## Review
@@ -53,3 +53,4 @@
 - phase-0002 done: SNI and decrypted-host policy checks, `AllowInsecureHosts` pinned to the `CONNECT` host, MITM HTTP/1.1 header timeout
 - planner accepted phase-0002 and delegated phase-0003 to herdr-subagent claude (opus, effort=high)
 - phase-0003 done: failover stops on filter denials and invalid targets, `<local>` skips IPv6 literals, `IpNet::contains` checks mapped IPv6 in both forms, `WebGuard` collects fragmented prefixes
+- planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
