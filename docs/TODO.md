@@ -1,5 +1,8 @@
 # TODO
 
+- **v1.0.0 API cleanup.** Make the public API safe to keep stable, then release 1.0. Design,
+  decisions, and order of work: `docs/V1-API.md`.
+
 - **Host overrides (dev/test DNS override plus port forward).** Map a requested name to
   another dial target, optionally with an `http://` or `https://` scheme for the upstream
   leg (`app.test=http://192.168.0.123:8888`), applied after routing and before the dial, in
