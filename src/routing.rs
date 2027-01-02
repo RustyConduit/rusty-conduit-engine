@@ -36,6 +36,7 @@ use crate::filter::AccessDenied;
 use crate::filter::HostFilter;
 use crate::net::{KeepaliveSettings, SelfLoopGuard};
 use crate::router::{RouteDecision, RouteRequest, Router, RouterError};
+use crate::secret::Secret;
 use crate::upstream::{
     DialerOptions, HttpConnectDialer, ProfileRegistry, TlsOptions, UpstreamError,
 };
@@ -51,6 +52,7 @@ pub const PROFILE_BLOCK: &str = "block";
 /// Errors raised while validating the routing / profile model. Every variant is `FATAL` at
 /// startup (and rejects the candidate configuration on hot-reload).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RoutingError {
     #[error("invalid profile `{profile}`: {message}")]
     InvalidProfile { profile: String, message: String },
@@ -76,6 +78,7 @@ pub enum RoutingError {
 /// Inbound protocol family (`inbound = "http" | "socks"` rule matcher).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Inbound {
     Http,
     Socks,
@@ -83,7 +86,7 @@ pub enum Inbound {
 
 impl Inbound {
     /// Every inbound family, in display order.
-    pub const ALL: [Inbound; 2] = [Inbound::Http, Inbound::Socks];
+    pub const ALL: &'static [Inbound] = &[Inbound::Http, Inbound::Socks];
 }
 
 impl fmt::Display for Inbound {
@@ -98,6 +101,7 @@ impl fmt::Display for Inbound {
 /// Error parsing an [`Inbound`] name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid inbound `{0}` (expected `http` or `socks`)")]
+#[non_exhaustive]
 pub struct ParseInboundError(pub String);
 
 impl FromStr for Inbound {
@@ -115,6 +119,7 @@ impl FromStr for Inbound {
 /// A TOML value that may be written as a single item or as a list (`"a"` or `["a", "b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "one or many leaves no third case")]
 pub enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
@@ -137,6 +142,7 @@ pub type Target = OneOrMany<String>;
 /// One `port` matcher entry: a number (`443`) or an inclusive range string (`"8000-8080"`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum PortSpec {
     Port(u16),
     Range(String),
@@ -145,6 +151,7 @@ pub enum PortSpec {
 /// `host_levels = { min = M, max = N }` matcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct HostLevels {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min: Option<u32>,
@@ -152,10 +159,18 @@ pub struct HostLevels {
     pub max: Option<u32>,
 }
 
+impl HostLevels {
+    /// Match hostnames with at least `min` and at most `max` labels (`None` = no limit).
+    pub const fn new(min: Option<u32>, max: Option<u32>) -> Self {
+        Self { min, max }
+    }
+}
+
 /// One `[[routing.rules]]` entry, as written in the file. Matching semantics live in the
 /// router; here every field is only parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RuleConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -203,9 +218,38 @@ pub struct RuleConfig {
     pub target: Target,
 }
 
+impl RuleConfig {
+    /// A rule that sends traffic to `target`, with no matcher set yet.
+    pub fn new(target: Target) -> Self {
+        Self {
+            name: None,
+            inbound: None,
+            host: None,
+            host_wildcard: None,
+            host_regex: None,
+            cidr: None,
+            ip: None,
+            port: None,
+            host_levels: None,
+            bypass: None,
+            weekday: None,
+            time: None,
+            url_wildcard: None,
+            url_regex: None,
+            keyword: None,
+            match_all: false,
+            disabled: false,
+            resolve_dns: None,
+            bypass_mitm: false,
+            target,
+        }
+    }
+}
+
 /// `[routing.http]` / `[routing.socks]` split override table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RoutingTableConfig {
     /// Fallback when no rule matches (if absent: `[routing].default` when `inherit`, else `direct`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,6 +264,7 @@ pub struct RoutingTableConfig {
 /// Unified `[routing]` table plus optional split overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RoutingConfig {
     #[serde(default = "default_target")]
     pub default: Target,
@@ -251,6 +296,14 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
+    /// Send all traffic to the profile named `profile`, with no rules.
+    pub fn all_to(profile: impl Into<String>) -> Self {
+        Self {
+            default: OneOrMany::One(profile.into()),
+            ..Self::default()
+        }
+    }
+
     /// Total number of rules across the unified and split tables.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -281,6 +334,7 @@ impl RoutingConfig {
 /// Upstream profile type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ProfileType {
     Direct,
     Block,
@@ -331,8 +385,9 @@ impl fmt::Display for ProfileType {
 ///
 /// Serializing writes `password` as stored; callers that persist a config
 /// must not keep secrets inline.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ProfileConfig {
     #[serde(rename = "type")]
     pub kind: ProfileType,
@@ -343,7 +398,7 @@ pub struct ProfileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_env: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -363,25 +418,6 @@ pub struct ProfileConfig {
     /// `composite` only: profile used for everything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_proxy: Option<String>,
-}
-
-impl fmt::Debug for ProfileConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProfileConfig")
-            .field("kind", &self.kind)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("password_env", &self.password_env)
-            .field("password_file", &self.password_file)
-            .field("bypass", &self.bypass)
-            .field("tls_insecure_skip_verify", &self.tls_insecure_skip_verify)
-            .field("http_proxy", &self.http_proxy)
-            .field("https_proxy", &self.https_proxy)
-            .field("fallback_proxy", &self.fallback_proxy)
-            .finish()
-    }
 }
 
 impl ProfileConfig {
@@ -433,7 +469,7 @@ impl ProfileConfig {
 
     /// Resolve the password from whichever single source is configured (file contents have
     /// a trailing `\n` / `\r\n` trimmed). Errors never include the secret itself.
-    pub fn resolve_password(&self, name: &str) -> Result<Option<String>, RoutingError> {
+    pub fn resolve_password(&self, name: &str) -> Result<Option<Secret>, RoutingError> {
         let err = |message: String| RoutingError::ResolvePassword {
             profile: name.to_string(),
             message,
@@ -447,14 +483,12 @@ impl ProfileConfig {
             return Ok(Some(p.clone()));
         }
         if let Some(var) = &self.password_env {
-            return std::env::var(var)
-                .map(Some)
-                .map_err(|e| err(format!("environment variable {var}: {e}")));
+            return read_secret_env(var).map(Some).map_err(err);
         }
         if let Some(path) = &self.password_file {
             let text = read_text_file(path, MAX_SECRET_FILE_SIZE)
                 .map_err(|e| err(format!("password file {}: {e}", path.display())))?;
-            return Ok(Some(trim_newline(&text).to_string()));
+            return Ok(Some(trim_newline(&text).into()));
         }
         Ok(None)
     }
@@ -683,8 +717,20 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The secret in the environment variable `var`. The error says what is wrong, never the value:
+/// `VarError` quotes a value that is not Unicode, so it is not passed on.
+pub(crate) fn read_secret_env(var: &str) -> Result<Secret, String> {
+    std::env::var(var).map(Secret::from).map_err(|e| {
+        let why = match e {
+            std::env::VarError::NotPresent => "is not set",
+            std::env::VarError::NotUnicode(_) => "is not valid Unicode",
+        };
+        format!("environment variable {var} {why}")
+    })
+}
+
 /// Whether an upstream `host` (IP literal or `localhost`) reaches a listener bound on `bind`.
-pub fn host_targets_listener(host: &str, bind: IpAddr) -> bool {
+pub(crate) fn host_targets_listener(host: &str, bind: IpAddr) -> bool {
     let host = host.trim().trim_end_matches('.');
     let host = host
         .strip_prefix('[')
@@ -769,6 +815,7 @@ pub(crate) fn read_text_file(path: &Path, max_bytes: u64) -> io::Result<Zeroizin
 // Compiled routing state
 // ---------------------------------------------------------------------------
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RoutingSetupError {
     #[error(transparent)]
     Router(#[from] RouterError),
@@ -781,6 +828,7 @@ pub enum RoutingSetupError {
 /// profiles usable for absolute-form plain HTTP forwarding, the global destination filter,
 /// timeouts, keepalive, and the generation that produced it. Cheap to clone.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RoutingState {
     pub router: Arc<Router>,
     pub registry: Arc<ProfileRegistry>,
@@ -844,6 +892,7 @@ impl TrafficCounters {
 
 /// A point-in-time copy of [`TrafficCounters`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TrafficSnapshot {
     /// Requests / tunnels / SOCKS sessions currently in flight.
     pub active: u64,
@@ -1024,7 +1073,7 @@ pub trait RouteResolver: Send + Sync + fmt::Debug {
 /// [`crate::router::SystemResolver`]), and the result is handed to
 /// [`RouteResolver::resolve_with_ips`]. Otherwise, or when the resolver does not support
 /// pre-resolved addresses, this is [`RouteResolver::resolve`]. Results are never cached.
-pub async fn resolve_route_async(
+pub(crate) async fn resolve_route_async(
     resolver: &dyn RouteResolver,
     req: &RouteRequest<'_>,
     dns_timeout: Duration,
@@ -1059,6 +1108,7 @@ fn is_ip_literal(host: &str) -> bool {
 /// A routing view fixed when it was pinned ([`RouteResolver::pin`]): its `resolve` and
 /// `state` stay consistent with each other.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum PinnedRouting {
     /// One snapshot of a built-in resolver; pinning only clones the `Arc`.
     State(Arc<RoutingState>),
@@ -1245,6 +1295,12 @@ impl RoutingState {
         self
     }
 
+    /// Route with `router` instead, keeping the dialers, settings, and counters.
+    pub fn with_router(mut self, router: impl Into<Arc<Router>>) -> Self {
+        self.router = router.into();
+        self
+    }
+
     /// Register (or replace) the dialer for the `external` profile `name` in this
     /// snapshot. Prefer [`DialerOptions::with_external`] with [`Self::from_input`], which
     /// also validates that every declared `external` profile has a dialer.
@@ -1359,7 +1415,7 @@ fn forward_proxy_for_profile(
     };
     let password = profile.resolve_password(name)?;
     let credentials = match (&profile.username, password) {
-        (Some(u), p) => Some((u.clone(), p.unwrap_or_default())),
+        (Some(u), p) => Some((u.clone(), p.unwrap_or_else(|| "".into()))),
         (None, Some(p)) => Some((String::new(), p)),
         (None, None) => None,
     };
@@ -1470,10 +1526,13 @@ mod tests {
         };
 
         fs::write(&path, "s3cret\n").unwrap();
-        assert_eq!(resolve(&path).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            resolve(&path).unwrap().as_ref().map(Secret::expose),
+            Some("s3cret")
+        );
         let max = usize::try_from(MAX_SECRET_FILE_SIZE).unwrap();
         fs::write(&path, "x".repeat(max)).unwrap();
-        assert_eq!(resolve(&path).unwrap().unwrap().len(), max);
+        assert_eq!(resolve(&path).unwrap().unwrap().expose().len(), max);
 
         fs::write(&path, "x".repeat(max + 1)).unwrap();
         let err = resolve(&path).unwrap_err().to_string();
@@ -1610,7 +1669,7 @@ mod tests {
 
     #[test]
     fn inbound_parses_and_displays() {
-        for i in Inbound::ALL {
+        for &i in Inbound::ALL {
             assert_eq!(i.to_string().parse::<Inbound>().unwrap(), i);
         }
         assert!("ftp".parse::<Inbound>().is_err());
@@ -1878,31 +1937,35 @@ inherit = true
         assert_eq!(parsed, reparsed);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn password_env_errors_never_show_the_value() {
+        use std::os::unix::ffi::OsStrExt;
+        const VAR: &str = "RUSTY_CONDUIT_ENGINE_TEST_BAD_PASSWORD";
+        std::env::set_var(VAR, std::ffi::OsStr::from_bytes(b"canary\xff"));
+        let mut profile = ProfileConfig::of_kind(ProfileType::Http);
+        profile.password_env = Some(VAR.to_string());
+        let err = profile.resolve_password("corp").unwrap_err().to_string();
+        std::env::remove_var(VAR);
+        assert!(!err.contains("canary"), "{err}");
+        assert!(
+            err.contains(VAR) && err.contains("not valid Unicode"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn profile_password_stays_a_plain_string() {
+        let text = "type = \"https\"\nhost = \"proxy.example\"\nport = 8443\n\
+                    username = \"alice\"\npassword = 'p\"a\\ss'\n";
+        let profile: ProfileConfig = toml::from_str(text).unwrap();
+        assert_eq!(toml::to_string(&profile).unwrap(), text);
+    }
+
     #[test]
     fn serialize_omits_defaults() {
         let routing = RoutingConfig {
-            rules: vec![RuleConfig {
-                name: None,
-                inbound: None,
-                host: None,
-                host_wildcard: None,
-                host_regex: None,
-                cidr: None,
-                ip: None,
-                port: None,
-                host_levels: None,
-                bypass: None,
-                weekday: None,
-                time: None,
-                url_wildcard: None,
-                url_regex: None,
-                keyword: None,
-                match_all: false,
-                disabled: false,
-                resolve_dns: None,
-                bypass_mitm: false,
-                target: OneOrMany::One(PROFILE_DIRECT.to_string()),
-            }],
+            rules: vec![RuleConfig::new(OneOrMany::One(PROFILE_DIRECT.to_string()))],
             ..RoutingConfig::default()
         };
 

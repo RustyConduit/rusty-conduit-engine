@@ -127,12 +127,12 @@ async fn eventually(counters: &RoutingCounters, f: impl Fn(&RoutingCounters) -> 
 }
 
 fn snap(active: u64, bytes_in: u64, bytes_out: u64, hits: u64) -> TrafficSnapshot {
-    TrafficSnapshot {
-        active,
-        bytes_in,
-        bytes_out,
-        hits,
-    }
+    let mut snapshot = TrafficSnapshot::default();
+    snapshot.active = active;
+    snapshot.bytes_in = bytes_in;
+    snapshot.bytes_out = bytes_out;
+    snapshot.hits = hits;
+    snapshot
 }
 
 #[tokio::test]

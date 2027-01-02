@@ -18,7 +18,7 @@ use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 
 use rusty_conduit_engine::auth::InboundAuth;
-use rusty_conduit_engine::http::mitm_tunnel::client_config_with_roots;
+use rusty_conduit_engine::http::client_config_with_roots;
 use rusty_conduit_engine::logging::{
     AccessLogConfig, AccessLogger, AccessRecord, LogFormat, LogLevel, Logger,
 };
@@ -99,6 +99,7 @@ impl Proxy {
         match record.await.expect("an access record").unwrap() {
             AccessRecord::Http(r) => (r.status.to_string(), r.target),
             AccessRecord::Socks(r) => (r.status, r.target),
+            other => panic!("unexpected record {other:?}"),
         }
     }
 
@@ -248,7 +249,7 @@ async fn upstream_proxy_gets_its_own_credentials_not_the_clients() {
     input.routing.default = rusty_conduit_engine::routing::OneOrMany::One("up".into());
     for upstream_password in [None, Some("upstream-pw".to_string())] {
         profile.username = upstream_password.as_ref().map(|_| "up-user".into());
-        profile.password = upstream_password.clone();
+        profile.password = upstream_password.clone().map(Into::into);
         input.profiles.insert("up".into(), profile.clone());
         let proxy = Proxy::start(true, None, input.clone()).await;
         let mut client = proxy.connect().await;

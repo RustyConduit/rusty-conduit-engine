@@ -28,7 +28,7 @@ impl RouteResolver for MockResolver {
     fn resolve(&self, req: &RouteRequest<'_>) -> Result<RouteDecision, AccessDenied> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if req.host == "denied.example" {
-            return Err(AccessDenied("mock resolver denied".into()));
+            return Err(AccessDenied::new("mock resolver denied"));
         }
         let mut d = self.inner.router.route(req)?;
         if req.host.ends_with(".blocked.example") {

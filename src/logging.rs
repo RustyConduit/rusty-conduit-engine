@@ -32,20 +32,25 @@ use tokio::task::JoinHandle;
 
 /// Diagnostic verbosity, ordered from least to most verbose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum LogLevel {
     Quiet,
     Fatal,
     Error,
+    /// Something works but is less safe or less complete than it looks.
+    Warn,
     Info,
     Debug,
     Verbose,
 }
 
 impl LogLevel {
-    pub const ALL: [LogLevel; 6] = [
+    /// Every level, least verbose first.
+    pub const ALL: &'static [LogLevel] = &[
         LogLevel::Quiet,
         LogLevel::Fatal,
         LogLevel::Error,
+        LogLevel::Warn,
         LogLevel::Info,
         LogLevel::Debug,
         LogLevel::Verbose,
@@ -56,6 +61,7 @@ impl LogLevel {
             LogLevel::Quiet => "QUIET",
             LogLevel::Fatal => "FATAL",
             LogLevel::Error => "ERROR",
+            LogLevel::Warn => "WARN",
             LogLevel::Info => "INFO",
             LogLevel::Debug => "DEBUG",
             LogLevel::Verbose => "VERBOSE",
@@ -79,16 +85,18 @@ impl FromStr for LogLevel {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         LogLevel::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|l| l.as_str().eq_ignore_ascii_case(s.trim()))
             .ok_or_else(|| {
-                format!("invalid log level {s:?} (expected QUIET, FATAL, ERROR, INFO, DEBUG, or VERBOSE)")
+                format!("invalid log level {s:?} (expected QUIET, FATAL, ERROR, WARN, INFO, DEBUG, or VERBOSE)")
             })
     }
 }
 
 /// Access/SOCKS log record format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LogFormat {
     /// Human-readable logfmt (`key=value` pairs).
     Text,
@@ -199,6 +207,9 @@ impl Logger {
     pub fn error(&self, msg: impl fmt::Display) {
         self.log(LogLevel::Error, msg);
     }
+    pub fn warn(&self, msg: impl fmt::Display) {
+        self.log(LogLevel::Warn, msg);
+    }
     pub fn info(&self, msg: impl fmt::Display) {
         self.log(LogLevel::Info, msg);
     }
@@ -273,6 +284,7 @@ pub(crate) use {log_at, log_debug, log_error, log_info, log_verbose};
 /// Optional traffic direction tag emitted right after `kind=` in access logs (used by
 /// consumers that run both forward and reverse listeners, such as `rusty-conduit-ssh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ProxyDirection {
     Forward,
     Reverse,
@@ -298,6 +310,7 @@ impl fmt::Display for ProxyDirection {
 /// `rule`, `profile`, and `upstream` carry the routing decision that served the request;
 /// `upstream` is always redacted so credentials never reach the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HttpAccessRecord {
     pub ts: OffsetDateTime,
     /// Optional direction tag (`forward` / `reverse`), omitted when `None`.
@@ -325,6 +338,7 @@ pub struct HttpAccessRecord {
 /// `rule`, `profile`, and `upstream` carry the routing decision that served the connection;
 /// `upstream` is always redacted so credentials never reach the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SocksLogRecord {
     pub ts: OffsetDateTime,
     /// Optional direction tag (`forward` / `reverse`), omitted when `None`.
@@ -347,8 +361,37 @@ pub struct SocksLogRecord {
     pub duration_ms: u64,
 }
 
+impl SocksLogRecord {
+    /// A record of `client` asking for `target`. The direction, routing, and status are empty
+    /// and the counters are zero; set them on the returned value.
+    pub fn new(
+        ts: OffsetDateTime,
+        client: SocketAddr,
+        proto: impl Into<String>,
+        cmd: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Self {
+        Self {
+            ts,
+            direction: None,
+            client,
+            proto: proto.into(),
+            cmd: cmd.into(),
+            target: target.into(),
+            rule: String::new(),
+            profile: String::new(),
+            upstream: String::new(),
+            status: String::new(),
+            bytes_in: 0,
+            bytes_out: 0,
+            duration_ms: 0,
+        }
+    }
+}
+
 /// A structured access record, as delivered to an [`AccessRecordSink`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccessRecord {
     Http(HttpAccessRecord),
     Socks(SocksLogRecord),
@@ -1264,6 +1307,7 @@ mod tests {
             ("quiet", LogLevel::Quiet),
             ("FATAL", LogLevel::Fatal),
             ("Error", LogLevel::Error),
+            ("warn", LogLevel::Warn),
             ("info", LogLevel::Info),
             ("DeBuG", LogLevel::Debug),
             ("VERBOSE", LogLevel::Verbose),
@@ -1274,7 +1318,8 @@ mod tests {
         assert!("trace".parse::<LogLevel>().is_err());
         assert!(LogLevel::Quiet < LogLevel::Fatal);
         assert!(LogLevel::Fatal < LogLevel::Error);
-        assert!(LogLevel::Error < LogLevel::Info);
+        assert!(LogLevel::Error < LogLevel::Warn);
+        assert!(LogLevel::Warn < LogLevel::Info);
         assert!(LogLevel::Info < LogLevel::Debug);
         assert!(LogLevel::Debug < LogLevel::Verbose);
         assert_eq!("TEXT".parse::<LogFormat>().unwrap(), LogFormat::Text);
@@ -1284,7 +1329,7 @@ mod tests {
 
     #[test]
     fn stdout_dump_only_at_debug_and_verbose() {
-        for l in LogLevel::ALL {
+        for &l in LogLevel::ALL {
             let expected = matches!(l, LogLevel::Debug | LogLevel::Verbose);
             assert_eq!(l.dumps_access_to_stdout(), expected, "{l}");
         }
@@ -1398,11 +1443,12 @@ mod tests {
         let all = [
             LogLevel::Fatal,
             LogLevel::Error,
+            LogLevel::Warn,
             LogLevel::Info,
             LogLevel::Debug,
             LogLevel::Verbose,
         ];
-        for configured in LogLevel::ALL {
+        for &configured in LogLevel::ALL {
             let buf = Buf::default();
             let logger = Logger::with_writer(configured, Box::new(buf.clone()));
             for l in all {
@@ -1430,9 +1476,11 @@ mod tests {
         let logger = Logger::with_writer(LogLevel::Info, Box::new(buf.clone()));
         logger.info("hello world");
         logger.fatal("boom");
+        logger.warn("careful");
         let out = buf.text();
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with(" WARN    careful"), "{}", lines[2]);
         assert!(lines[0].ends_with(" INFO    hello world"), "{}", lines[0]);
         assert!(lines[1].ends_with(" FATAL   boom"), "{}", lines[1]);
         assert!(lines[0].as_bytes()[4] == b'-' && lines[0].contains('T'));
@@ -1444,6 +1492,7 @@ mod tests {
             LogLevel::Quiet,
             LogLevel::Fatal,
             LogLevel::Error,
+            LogLevel::Warn,
             LogLevel::Info,
         ] {
             let http = temp_path("http");

@@ -1,5 +1,8 @@
 # TODO
 
+- **Release v1.0.0.** The API cleanup is in `v1.0.0-rc.1` (design: `docs/V1-API.md`). Use the
+  apps on it for a while, then release `v1.0.0` from the same API.
+
 - **Host overrides (dev/test DNS override plus port forward).** Map a requested name to
   another dial target, optionally with an `http://` or `https://` scheme for the upstream
   leg (`app.test=http://192.168.0.123:8888`), applied after routing and before the dial, in

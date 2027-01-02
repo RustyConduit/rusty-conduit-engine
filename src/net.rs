@@ -32,6 +32,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// firewall / VPN state alive during long silent periods and let dead peers be detected after
 /// roughly `idle + interval * retries`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeepaliveSettings {
     /// Idle time before the first probe is sent.
     pub idle: Duration,
@@ -48,6 +49,15 @@ impl KeepaliveSettings {
         interval: Duration::from_secs(10),
         retries: 5,
     };
+
+    /// First probe after `idle`, then one every `interval`; give up after `retries` misses.
+    pub const fn new(idle: Duration, interval: Duration, retries: u32) -> Self {
+        Self {
+            idle,
+            interval,
+            retries,
+        }
+    }
 
     /// Enable `SO_KEEPALIVE` on `stream` with these parameters. On platforms without
     /// per-socket interval / retry control only the idle time is applied.
@@ -189,22 +199,27 @@ fn timed_out(host: &str, port: u16, timeout: Duration) -> io::Error {
     )
 }
 
+#[cfg(test)]
 /// Open a fresh TCP connection to `host:port` with `TCP_NODELAY` enabled (no keepalive).
 ///
 /// `host` may be a DNS name or an IP literal (IPv6 literals with or without brackets). Name
 /// resolution is performed by the OS on each call (zero DNS caching); resolved addresses are
 /// dialed with RFC 8305 Happy Eyeballs (IPv6/IPv4 interleaved, attempts staggered by 250 ms). The whole resolve + connect sequence is bounded by
 /// `timeout`, after which an [`io::ErrorKind::TimedOut`] error is returned.
-pub async fn connect_upstream(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+pub(crate) async fn connect_upstream(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
     connect_upstream_filtered(host, port, timeout, None, None).await
 }
 
-/// Like [`connect_upstream`], additionally enforcing an optional destination [`HostFilter`].
+/// Connects like [`connect_upstream_compiled`], additionally enforcing an optional destination [`HostFilter`].
 ///
 /// When `filter` is `Some`, both domain rules and resolved-IP IP/CIDR rules are checked before
 /// opening a TCP connection (so DNS-to-loopback / DNS-rebinding bypasses are rejected).
 /// When `keepalive` is `Some`, TCP keepalive is enabled on the connected socket.
-pub async fn connect_upstream_filtered(
+pub(crate) async fn connect_upstream_filtered(
     host: &str,
     port: u16,
     timeout: Duration,

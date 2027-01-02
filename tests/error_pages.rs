@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
-use rusty_conduit_engine::http::mitm_tunnel::client_config_with_roots;
+use rusty_conduit_engine::http::client_config_with_roots;
 use rusty_conduit_engine::http::ErrorPageTemplate;
 use rusty_conduit_engine::logging::{AccessLogConfig, AccessLogger, LogFormat, LogLevel, Logger};
 use rusty_conduit_engine::mitm::ca::CaMaterial;

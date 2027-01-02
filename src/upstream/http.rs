@@ -25,9 +25,10 @@ use super::{
     UpstreamStream,
 };
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
+use crate::secret::Secret;
 
 /// Largest `CONNECT` response header block accepted from a proxy.
-pub const MAX_RESPONSE_HEADER: usize = 16 * 1024;
+pub(crate) const MAX_RESPONSE_HEADER: usize = 16 * 1024;
 
 /// TLS settings for an `https` proxy.
 #[derive(Debug, Clone, Default)]
@@ -40,7 +41,7 @@ pub struct TlsOptions {
 }
 
 /// Build the rustls client configuration for an `https` proxy.
-pub fn client_config(opts: &TlsOptions) -> Result<ClientConfig, rustls::Error> {
+pub(crate) fn client_config(opts: &TlsOptions) -> Result<ClientConfig, rustls::Error> {
     // `ring` is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -140,9 +141,6 @@ impl fmt::Debug for HttpConnectDialer {
     }
 }
 
-/// Alias: the `https` dialer is an [`HttpConnectDialer`] with a TLS layer.
-pub type HttpsConnectDialer = HttpConnectDialer;
-
 impl HttpConnectDialer {
     /// A plain-TCP `http` proxy dialer.
     pub fn http(proxy_host: impl Into<String>, proxy_port: u16) -> Self {
@@ -174,13 +172,12 @@ impl HttpConnectDialer {
     }
 
     /// Send `Proxy-Authorization: Basic base64(user:pass)` (`None` disables).
-    pub fn with_credentials(mut self, credentials: Option<(String, String)>) -> Self {
-        self.authorization = credentials.map(|credentials| {
-            let credentials = Zeroizing::new(credentials);
-            let (user, pass) = &*credentials;
+    pub fn with_credentials(mut self, credentials: Option<(String, Secret)>) -> Self {
+        self.authorization = credentials.map(|(user, pass)| {
+            let (user, pass) = (Zeroizing::new(user), pass.expose());
             // Allocated once each: a buffer that grows leaves unwiped copies behind.
             let mut plain = Zeroizing::new(String::with_capacity(user.len() + pass.len() + 1));
-            plain.push_str(user);
+            plain.push_str(&user);
             plain.push(':');
             plain.push_str(pass);
             let scheme = "Basic ";

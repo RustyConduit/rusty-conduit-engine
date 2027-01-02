@@ -58,6 +58,34 @@ jobs:
       # advisories are listed, each with its reason, in the repository's .cargo/audit.toml.
       - run: cargo-audit audit
 
+  semver:
+    name: API Compatibility & Minimum Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the baseline is a tag
+      # The `rust-version` of Cargo.toml. cargo-semver-checks reads rustdoc's JSON, whose format
+      # changes between Rust releases, so raise both together.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo check --all-features --locked
+      - name: Install cargo-semver-checks
+        env:
+          VERSION: "0.52.0"
+          SHA256: 3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${RUNNER_TEMP}/semver-checks.tgz" \
+            "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${VERSION}/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${SHA256}  ${RUNNER_TEMP}/semver-checks.tgz" | sha256sum --check --strict
+          mkdir "${RUNNER_TEMP}/semver-checks"
+          tar -xzf "${RUNNER_TEMP}/semver-checks.tgz" -C "${RUNNER_TEMP}/semver-checks"
+          echo "${RUNNER_TEMP}/semver-checks" >> "${GITHUB_PATH}"
+      - run: scripts/check-semver.sh
+
   test:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

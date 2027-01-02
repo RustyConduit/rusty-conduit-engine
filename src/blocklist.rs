@@ -49,6 +49,7 @@ pub enum BlocklistError {
 
 /// What one list held, counted after removing duplicates within the list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ListStats {
     /// Distinct names the list blocks.
     pub blocked: usize,

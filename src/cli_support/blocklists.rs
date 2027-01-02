@@ -24,7 +24,7 @@ use crate::logging::Logger;
 /// How often the CLIs look for changed list files.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// Larger files are refused.
-pub const MAX_FILE_SIZE: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_FILE_SIZE: u64 = 128 * 1024 * 1024;
 
 /// What tells one version of a file from the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl BlocklistFiles {
     }
 
     /// Read every file, and fail if any of them is missing, unreadable, not a regular file,
-    /// larger than [`MAX_FILE_SIZE`], or without a usable entry. Blocking.
+    /// larger than 128 MiB, or without a usable entry. Blocking.
     ///
     /// The error names every bad file. Later changes are handled as after [`Self::load`]: a file
     /// that goes bad keeps its last good entries.

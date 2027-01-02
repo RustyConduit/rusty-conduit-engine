@@ -45,14 +45,33 @@ Pin to a release tag in `Cargo.toml` (all RustyConduit products pin to the same 
 
 ```toml
 [dependencies]
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.11.0" }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v1.0.0-rc.1" }
 ```
 
 Disable regex rule matching if you want a smaller footprint (`exact`, `cidr`, `port`, `weekday`, `time`, and `bypass` rules keep working):
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.11.0", default-features = false }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v1.0.0-rc.1", default-features = false }
 ```
+
+## Versioning
+
+From v1.0.0 on, the engine follows [semantic versioning](https://semver.org/): code that builds against one release keeps building against every later release with the same major version. `v1.0.0-rc.1` is a trial of that API.
+
+**Covered:** everything public in the default, `routing`, `cli-support`, and `import` features.
+
+**Not covered:** the `test-support` feature, the exact wording of errors and log messages, and anything marked `#[doc(hidden)]`.
+
+| Change | Release |
+| :--- | :--- |
+| Add an item, field, or variant | Minor |
+| Replace an item with a better one | Minor: the old one keeps working, marked `#[deprecated]` |
+| Remove a deprecated item | Major only, collected into one major release |
+| Stop insecure behavior, even if it refuses input that worked before | Minor or patch, with a [Divergence Ledger](docs/DIVERGENCE-LEDGER.md) entry |
+| An insecure API that cannot be fixed compatibly | Major, released promptly |
+| Raise the minimum Rust version (`rust-version` in `Cargo.toml`, now 1.100) | Minor |
+
+Public types are `#[non_exhaustive]`: build them with their constructor or `Default`, and give a `match` on them a catch-all arm. The few exceptions are listed in the [v1.0 API design](docs/V1-API.md).
 
 ## Documentation
 
@@ -61,6 +80,8 @@ rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-en
 | **[Architecture & Modules](docs/ARCHITECTURE.md)** | Module layout, Cargo feature flags (`routing`, `cli-support`, `import`, `test-support`), `RouteResolver`, external dialers, blocklist memory model, and pure-Rust crypto policy |
 | **[Development Guide](docs/DEVELOPMENT.md)** | CI verification commands, pure-Rust crypto check, routing & blocklist benchmarks, and release tag workflow |
 | **[Divergence Ledger](docs/DIVERGENCE-LEDGER.md)** | Every engine behavior change and consumer divergence, with rationale |
+| **[Migrating to v1.0](docs/MIGRATING-TO-1.0.md)** | What to change in code written for v0.11.0 |
+| **[v1.0 API Design](docs/V1-API.md)** | What changed for v1.0, why, and which public types can never grow |
 | **[Host Overrides Proposal](docs/HOST-OVERRIDES.md)** | Design notes for proposed host-override support |
 | **[TODO](docs/TODO.md)** | Open items and follow-ups |
 

@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use super::{strip_brackets, with_timeout, DialFuture, UpstreamDialer, UpstreamStream};
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
+use crate::secret::Secret;
 
 const SOCKS_VERSION: u8 = 0x05;
 const CMD_CONNECT: u8 = 0x01;
@@ -29,7 +30,7 @@ const USER_PASS_VERSION: u8 = 0x01;
 pub struct Socks5Dialer {
     proxy_host: String,
     proxy_port: u16,
-    credentials: Option<Zeroizing<(String, String)>>,
+    credentials: Option<(Zeroizing<String>, Secret)>,
     keepalive: Option<KeepaliveSettings>,
 }
 
@@ -55,8 +56,8 @@ impl Socks5Dialer {
     }
 
     /// Offer RFC 1929 username/password auth (in addition to no-auth).
-    pub fn with_credentials(mut self, credentials: Option<(String, String)>) -> Self {
-        self.credentials = credentials.map(Zeroizing::new);
+    pub fn with_credentials(mut self, credentials: Option<(String, Secret)>) -> Self {
+        self.credentials = credentials.map(|(user, pass)| (Zeroizing::new(user), pass));
         self
     }
 
@@ -82,7 +83,8 @@ impl UpstreamDialer for Socks5Dialer {
                     self.keepalive.as_ref(),
                 )
                 .await?;
-                handshake(&mut stream, self.credentials.as_deref(), &request).await?;
+                let credentials = self.credentials.as_ref().map(|(u, p)| (u.as_str(), p));
+                handshake(&mut stream, credentials, &request).await?;
                 Ok(UpstreamStream::Tcp(stream))
             })
             .await
@@ -101,7 +103,7 @@ impl UpstreamDialer for Socks5Dialer {
 /// leaving it positioned at the first payload byte.
 pub async fn handshake<S>(
     stream: &mut S,
-    credentials: Option<&(String, String)>,
+    credentials: Option<(&str, &Secret)>,
     request: &[u8],
 ) -> io::Result<()>
 where
@@ -126,7 +128,7 @@ where
     }
     match (choice[1], credentials) {
         (METHOD_NO_AUTH, _) => {}
-        (METHOD_USER_PASS, Some((user, pass))) => authenticate(stream, user, pass).await?,
+        (METHOD_USER_PASS, Some((user, pass))) => authenticate(stream, user, pass.expose()).await?,
         (METHOD_NONE_ACCEPTABLE, _) => {
             return Err(super::auth_rejected(
                 "SOCKS5 upstream: no acceptable authentication method",
@@ -293,9 +295,9 @@ mod tests {
             let _ = server.read(&mut buf).await.unwrap();
             server.write_all(&[1, 1]).await.unwrap();
         });
-        let creds = ("alice".to_string(), "s3cret".to_string());
+        let creds = ("alice".to_string(), Secret::from("s3cret"));
         let req = encode_connect_request("x.example", 1).unwrap();
-        let err = handshake(&mut client, Some(&creds), &req)
+        let err = handshake(&mut client, Some((&creds.0, &creds.1)), &req)
             .await
             .unwrap_err();
         srv.await.unwrap();

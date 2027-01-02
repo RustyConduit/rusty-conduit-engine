@@ -19,9 +19,9 @@
 //! unified `[routing]` rules; then the split table's `default` if set, else (`inherit`) the
 //! unified default, else `direct`.
 
-pub mod condition;
+pub(crate) mod condition;
 mod index;
-pub mod validate;
+pub(crate) mod validate;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -33,14 +33,15 @@ use crate::routing::{
     Inbound, ProfileConfig, ProfileType, RoutingInput, RuleConfig, Target, PROFILE_DIRECT,
 };
 
+pub(crate) use condition::{normalize_host, BypassList, MatchContext, RuleMatcher};
 pub use condition::{
-    normalize_host, BypassList, Clock, FixedClock, LocalTime, MatchContext, Resolver, RuleMatcher,
-    SystemClock, SystemResolver,
+    Clock, ConditionError, FixedClock, LocalTime, Resolver, SystemClock, SystemResolver,
 };
 pub use validate::RouterError;
 
 /// One routing query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteRequest<'a> {
     pub inbound: Inbound,
     /// Hostname or IP literal (brackets and a trailing dot are tolerated).
@@ -64,10 +65,23 @@ impl<'a> RouteRequest<'a> {
             url: None,
         }
     }
+
+    /// Set the scheme (see [`Self::scheme`](#structfield.scheme)).
+    pub fn with_scheme(mut self, scheme: Option<&'a str>) -> Self {
+        self.scheme = scheme;
+        self
+    }
+
+    /// Set the full URL (see [`Self::url`](#structfield.url)).
+    pub fn with_url(mut self, url: Option<&'a str>) -> Self {
+        self.url = url;
+        self
+    }
 }
 
 /// Which rule table produced a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableKind {
     Unified,
     Http,
@@ -92,6 +106,7 @@ impl fmt::Display for TableKind {
 
 /// One element of a resolved failover chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedTarget {
     /// The profile name as written in the rule / default target.
     pub name: String,
@@ -120,6 +135,7 @@ pub const DEFAULT_RULE_LABEL: &str = "<default>";
 
 /// The outcome of routing one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteDecision {
     pub table: TableKind,
     /// Name of the matched rule (`name`, or `<table> rule #N`); `None` = table default.
@@ -386,8 +402,8 @@ impl Router {
 
     /// Whether a URL rule in a table consulted for `inbound` traffic could match some
     /// request to `host:port`: `false` when none can, so a `CONNECT` to it can be routed
-    /// once instead of per decrypted request. Conservative (see
-    /// [`RuleMatcher::may_match_host_port`]); never resolves DNS.
+    /// once instead of per decrypted request. Conservative: `true`
+    /// when unsure. Never resolves DNS.
     pub fn host_may_match_url_rules(&self, inbound: Inbound, host: &str, port: u16) -> bool {
         if !self.has_url_rules(inbound) {
             return false;
@@ -558,6 +574,7 @@ impl Router {
 
 /// A `test-route` target: `HOST`, `HOST:PORT`, `[V6]:PORT`, bare IPv6, or a full URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParsedTarget {
     pub host: String,
     pub port: u16,
@@ -568,7 +585,7 @@ pub struct ParsedTarget {
 }
 
 /// Default port for a `HOST` target without `:PORT`.
-pub const DEFAULT_TARGET_PORT: u16 = 80;
+pub(crate) const DEFAULT_TARGET_PORT: u16 = 80;
 
 impl ParsedTarget {
     pub fn parse(raw: &str) -> Result<Self, String> {

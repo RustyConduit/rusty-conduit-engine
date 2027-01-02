@@ -28,7 +28,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::client::TlsStream as ClientTlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::http::mitm_tunnel::client_config_with_roots;
+use crate::http::client_config_with_roots;
 use crate::logging::{AccessLogConfig, AccessLogger, LogFormat, LogLevel, Logger};
 use crate::mitm::ca::CaMaterial;
 use crate::mitm::crypto_provider;

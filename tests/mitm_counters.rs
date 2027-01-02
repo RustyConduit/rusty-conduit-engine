@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use rusty_conduit_engine::blocklist::{BlocklistPolicy, Blocklists};
 use rusty_conduit_engine::filter::HostFilter;
-use rusty_conduit_engine::http::mitm_tunnel::client_config_with_roots;
+use rusty_conduit_engine::http::client_config_with_roots;
 use rusty_conduit_engine::http::HttpProxy;
 use rusty_conduit_engine::logging::{
     AccessLogConfig, AccessLogger, AccessRecord, LogFormat, LogLevel, Logger,
@@ -188,12 +188,9 @@ async fn mitm_from_pem_bytes_counts_decrypted_requests() {
     );
     drop(tls);
 
-    let expected = TrafficSnapshot {
-        active: 0,
-        bytes_in: 0,
-        bytes_out: 5,
-        hits: 1,
-    };
+    let mut expected = TrafficSnapshot::default();
+    expected.bytes_out = 5;
+    expected.hits = 1;
     for _ in 0..200 {
         if counters.rule(DEFAULT_RULE_LABEL) == Some(expected) {
             break;
@@ -226,28 +223,11 @@ async fn bypass_mitm_rule_tunnels_opaquely_while_mitm_is_enabled() {
 
     let mut input = RoutingInput::default();
     input.mitm_enabled = true;
-    input.routing.rules.push(RuleConfig {
-        name: Some("bypass-localhost".to_string()),
-        inbound: None,
-        host: Some(OneOrMany::One("localhost".to_string())),
-        host_wildcard: None,
-        host_regex: None,
-        cidr: None,
-        ip: None,
-        port: None,
-        host_levels: None,
-        bypass: None,
-        weekday: None,
-        time: None,
-        url_wildcard: None,
-        url_regex: None,
-        keyword: None,
-        match_all: false,
-        disabled: false,
-        resolve_dns: None,
-        bypass_mitm: true,
-        target: OneOrMany::One("direct".to_string()),
-    });
+    let mut rule = RuleConfig::new(OneOrMany::One("direct".to_string()));
+    rule.name = Some("bypass-localhost".to_string());
+    rule.host = Some(OneOrMany::One("localhost".to_string()));
+    rule.bypass_mitm = true;
+    input.routing.rules.push(rule);
 
     let state = RoutingState::from_input(&input, DialerOptions::default())
         .unwrap()

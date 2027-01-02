@@ -30,12 +30,12 @@ use super::signer::{normalize_host, CertSource, SignError};
 use crate::logging::Logger;
 
 /// Lower bound of the reaper interval.
-pub const MIN_REAP_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) const MIN_REAP_INTERVAL: Duration = Duration::from_secs(5);
 /// Upper bound of the reaper interval.
-pub const MAX_REAP_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const MAX_REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// `clamp(ttl / 4, 5s, 60s)`.
-pub fn reap_interval(ttl: Duration) -> Duration {
+pub(crate) fn reap_interval(ttl: Duration) -> Duration {
     (ttl / 4).clamp(MIN_REAP_INTERVAL, MAX_REAP_INTERVAL)
 }
 
@@ -267,7 +267,7 @@ impl CertCache {
         before.saturating_sub(self.entries.len())
     }
 
-    /// Spawn the background reaper ticking every [`reap_interval`]`(ttl)`.
+    /// Spawn the background reaper ticking at an interval derived from the TTL.
     pub fn spawn_reaper(
         self: &Arc<Self>,
         shutdown: CancellationToken,

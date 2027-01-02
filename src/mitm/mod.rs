@@ -1,23 +1,22 @@
 //! HTTPS MITM support: CA loading ([`ca`]), per-host leaf signing ([`signer`]), and the
 //! TTL-bounded leaf certificate cache ([`cache`]) — the only cache in the engine. The
-//! interception itself lives in [`crate::http::mitm_tunnel`].
+//! interception itself lives with the HTTP engine ([`crate::http`]).
 
 pub mod ca;
 pub mod cache;
 pub mod signer;
 
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::crypto::CryptoProvider;
 use time::OffsetDateTime;
-use zeroize::Zeroizing;
 
 use crate::filter::FilterRule;
 use crate::http::mitm_tunnel::{upstream_client_config, MitmInterceptor};
 use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
+use crate::secret::Secret;
 use ca::{CaError, CaMaterial};
 use cache::CertCache;
 use signer::{LeafSigner, SignError};
@@ -41,6 +40,7 @@ pub const DEFAULT_MITM_CERT_CACHE_MAX: usize = 10_240;
 
 /// Where the MITM CA comes from (only present when MITM mode is ON).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaSource {
     Pem { cert: PathBuf, key: PathBuf },
     Pkcs12 { path: PathBuf },
@@ -48,6 +48,10 @@ pub enum CaSource {
 
 /// How HTTPS MITM verifies upstream server certificates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::exhaustive_enums,
+    reason = "all, some, or none; an app that reports it must never fall back to a guess"
+)]
 pub enum UpstreamTlsVerification {
     /// Verify every upstream server certificate with the OS trust store (default).
     #[default]
@@ -60,13 +64,13 @@ pub enum UpstreamTlsVerification {
 }
 
 /// MITM settings, independent of how a CLI loads its configuration.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MitmOptions {
     /// The CA to sign leaf certificates with; `None` means MITM mode is OFF.
     pub ca: Option<CaSource>,
     /// CA passphrase given inline (takes precedence over `passphrase_file`).
-    pub passphrase: Option<String>,
+    pub passphrase: Option<Secret>,
     /// File holding the CA passphrase (one trailing newline is trimmed).
     pub passphrase_file: Option<PathBuf>,
     /// Lifetime of generated leaf certificates.
@@ -94,23 +98,6 @@ impl Default for MitmOptions {
     }
 }
 
-impl fmt::Debug for MitmOptions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MitmOptions")
-            .field("ca", &self.ca)
-            .field(
-                "passphrase",
-                &self.passphrase.as_ref().map(|_| "<redacted>"),
-            )
-            .field("passphrase_file", &self.passphrase_file)
-            .field("cert_ttl", &self.cert_ttl)
-            .field("cert_cache_max", &self.cert_cache_max)
-            .field("upstream_tls", &self.upstream_tls)
-            .field("bypass_hosts", &self.bypass_hosts)
-            .finish()
-    }
-}
-
 impl MitmOptions {
     /// Whether HTTPS MITM inspection is enabled (a CA source is configured).
     pub fn enabled(&self) -> bool {
@@ -118,7 +105,7 @@ impl MitmOptions {
     }
 
     /// Resolve the CA passphrase from the inline value or the passphrase file.
-    pub fn resolve_passphrase(&self) -> Result<Option<String>, PassphraseError> {
+    pub fn resolve_passphrase(&self) -> Result<Option<Secret>, PassphraseError> {
         if let Some(p) = &self.passphrase {
             return Ok(Some(p.clone()));
         }
@@ -130,7 +117,7 @@ impl MitmOptions {
                         source,
                     }
                 })?;
-                Ok(Some(trim_newline(&text).to_string()))
+                Ok(Some(trim_newline(&text).into()))
             }
             None => Ok(None),
         }
@@ -140,14 +127,26 @@ impl MitmOptions {
 /// The CA passphrase file could not be read.
 #[derive(Debug, thiserror::Error)]
 #[error("failed to read passphrase file {path}: {source}")]
+#[non_exhaustive]
 pub struct PassphraseError {
     pub path: PathBuf,
     #[source]
     pub source: std::io::Error,
 }
 
+impl PassphraseError {
+    /// Reading `path` failed with `source`.
+    pub fn new(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self {
+            path: path.into(),
+            source,
+        }
+    }
+}
+
 /// Startup failures while enabling MITM mode (all are `FATAL`).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MitmError {
     #[error(transparent)]
     Passphrase(#[from] PassphraseError),
@@ -161,6 +160,7 @@ pub enum MitmError {
 
 /// Everything MITM mode needs at runtime, built once at startup.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct MitmState {
     pub interceptor: MitmInterceptor,
     pub cache: Arc<CertCache>,
@@ -188,8 +188,8 @@ impl MitmState {
         provider: Arc<CryptoProvider>,
         upstream: rustls::ClientConfig,
     ) -> Result<Self, MitmError> {
-        let passphrase = cfg.resolve_passphrase()?.map(Zeroizing::new);
-        let ca = CaMaterial::load(source, passphrase.as_ref().map(|p| p.as_str()))?;
+        let passphrase = cfg.resolve_passphrase()?;
+        let ca = CaMaterial::load(source, passphrase.as_ref().map(Secret::expose))?;
         Self::from_material(cfg, &ca, provider, upstream)
     }
 
@@ -217,8 +217,8 @@ impl MitmState {
         provider: Arc<CryptoProvider>,
         upstream: rustls::ClientConfig,
     ) -> Result<Self, MitmError> {
-        let passphrase = opts.resolve_passphrase()?.map(Zeroizing::new);
-        let passphrase = passphrase.as_ref().map(|p| p.as_str());
+        let passphrase = opts.resolve_passphrase()?;
+        let passphrase = passphrase.as_ref().map(Secret::expose);
         let ca = CaMaterial::from_pem_bytes(cert_chain_pem, key_pem, passphrase)?;
         Self::from_material(opts, &ca, provider, upstream)
     }
@@ -319,10 +319,13 @@ mod tests {
         };
 
         fs::write(&path, "s3cret\r\n").unwrap();
-        assert_eq!(resolve(&path).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            resolve(&path).unwrap().as_ref().map(Secret::expose),
+            Some("s3cret")
+        );
         let max = usize::try_from(MAX_SECRET_FILE_SIZE).unwrap();
         fs::write(&path, "x".repeat(max)).unwrap();
-        assert_eq!(resolve(&path).unwrap().unwrap().len(), max);
+        assert_eq!(resolve(&path).unwrap().unwrap().expose().len(), max);
 
         fs::write(&path, "x".repeat(max + 1)).unwrap();
         let err = resolve(&path).unwrap_err().to_string();

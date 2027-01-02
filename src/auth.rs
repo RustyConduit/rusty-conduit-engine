@@ -18,16 +18,17 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::Arc;
 
+use crate::secret::Secret;
 use base64::Engine;
 use http::header::PROXY_AUTHORIZATION;
 use http::HeaderMap;
 use zeroize::Zeroizing;
 
 /// Longest accepted username or password, in bytes (the RFC 1929 limit).
-pub const MAX_CREDENTIAL_LEN: usize = 255;
+pub(crate) const MAX_CREDENTIAL_LEN: usize = 255;
 
 /// The `Proxy-Authenticate` value sent with a `407`.
-pub const PROXY_AUTHENTICATE_BASIC: &str = "Basic realm=\"RustyConduit\"";
+pub(crate) const PROXY_AUTHENTICATE_BASIC: &str = "Basic realm=\"RustyConduit\"";
 
 /// Credentials that no client could present, or that would protect nothing. The message never
 /// contains them.
@@ -46,7 +47,7 @@ pub enum InboundAuthError {
 
 struct Credentials {
     username: Zeroizing<String>,
-    password: Zeroizing<String>,
+    password: Secret,
 }
 
 /// The credentials inbound clients must present. Cheap to clone; wiped from memory with the
@@ -71,11 +72,14 @@ impl InboundAuth {
     /// send them alike.
     pub fn new(
         username: impl Into<String>,
-        password: impl Into<String>,
+        password: impl Into<Secret>,
     ) -> Result<Self, InboundAuthError> {
         let username = Zeroizing::new(username.into());
-        let password = Zeroizing::new(password.into());
-        for (what, value) in [("username", &username), ("password", &password)] {
+        let password: Secret = password.into();
+        for (what, value) in [
+            ("username", username.as_str()),
+            ("password", password.expose()),
+        ] {
             if value.is_empty() {
                 return Err(InboundAuthError::Empty(what));
             }
@@ -103,7 +107,7 @@ impl InboundAuth {
     /// full, so the time taken says nothing about which one is wrong, or where.
     pub fn verify(&self, username: &[u8], password: &[u8]) -> bool {
         let user_ok = constant_time_eq(self.credentials.username.as_bytes(), username);
-        let pass_ok = constant_time_eq(self.credentials.password.as_bytes(), password);
+        let pass_ok = constant_time_eq(self.credentials.password.expose().as_bytes(), password);
         black_box(user_ok) & black_box(pass_ok)
     }
 

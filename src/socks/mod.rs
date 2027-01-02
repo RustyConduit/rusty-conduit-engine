@@ -23,11 +23,13 @@
 //! [`GuardVerdict::Block`] closes both sockets without forwarding it and records the
 //! verdict's status label. Afterwards the relay switches to plain bidirectional copying.
 //!
-//! [`web_guard::WebGuard`] is the guard used for `--socks-block-web`.
+//! [`WebGuard`] is the built-in guard used for `--socks-block-web`.
 
-pub mod v4;
-pub mod v5;
-pub mod web_guard;
+pub(crate) mod v4;
+pub(crate) mod v5;
+pub(crate) mod web_guard;
+
+pub use web_guard::WebGuard;
 
 use std::fmt;
 use std::io;
@@ -51,7 +53,7 @@ use crate::server::{Connection, RoutingState, SharedRouting};
 use crate::upstream::{dial_error, DialError, UpstreamStream};
 
 /// Default bound on the SOCKS greeting + request exchange.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum length of SOCKS4 user IDs and SOCKS4a domain names.
 pub(crate) const MAX_CSTRING_LEN: usize = 255;
@@ -64,6 +66,7 @@ const GUARD_MORE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Decision returned by a [`RelayGuard`] for the first client → upstream chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GuardVerdict {
     /// Forward the chunk and continue relaying.
     Allow,
@@ -88,6 +91,7 @@ pub trait RelayGuard: Send + Sync + 'static {
 
 /// Destination host of a SOCKS request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TargetHost {
     Ip(IpAddr),
     Domain(String),
@@ -95,6 +99,7 @@ pub enum TargetHost {
 
 /// Destination of a SOCKS `CONNECT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SocksTarget {
     pub host: TargetHost,
     pub port: u16,
@@ -122,6 +127,7 @@ impl fmt::Display for SocksTarget {
 
 /// Why a SOCKS request failed; maps to SOCKS5 reply codes and log `status=` labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Failure {
     General,
     /// Route blocked (`block` profile) or destination denied by the global filter.
@@ -252,7 +258,7 @@ impl SocksProxy {
         self.guard.is_some()
     }
 
-    /// Override the handshake timeout (default [`DEFAULT_HANDSHAKE_TIMEOUT`]).
+    /// Override the handshake timeout (default 10 seconds).
     pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
         self.handshake_timeout = timeout;
         self

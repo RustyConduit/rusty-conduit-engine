@@ -4,7 +4,7 @@
 //! or a blocklist with allowlist exceptions ([`HostFilter::BlockExcept`]).
 //!
 //! Because `rusty-conduit` dials destinations directly through the OS resolver
-//! ([`crate::net::connect_upstream_filtered`]), both domain rules and resolved-IP IP/CIDR rules
+//! (`direct` routes), both domain rules and resolved-IP IP/CIDR rules
 //! are enforced before connecting (blocking DNS-to-loopback / DNS-rebinding bypasses).
 
 use std::collections::HashSet;
@@ -16,7 +16,15 @@ use std::str::FromStr;
 /// Error carried inside an [`io::Error`] (`ErrorKind::PermissionDenied`) when a destination is
 /// rejected by a [`HostFilter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AccessDenied(pub String);
+
+impl AccessDenied {
+    /// A rejection with `message` as the reason shown in logs.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
 
 impl fmt::Display for AccessDenied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -41,6 +49,7 @@ pub fn is_access_denied(err: &io::Error) -> bool {
 
 /// One destination match rule: an IP address, a CIDR subnet, an exact FQDN, or a `*.` wildcard.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FilterRule {
     Ip(IpAddr),
     Cidr {
@@ -201,6 +210,7 @@ pub fn private_network_rules() -> Vec<FilterRule> {
 /// - [`HostFilter::BlockExcept`]: default-allow; destinations matching `block` are blocked
 ///   unless they match an exception in `allow`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HostFilter {
     Allow(Vec<FilterRule>),
     Block(Vec<FilterRule>),

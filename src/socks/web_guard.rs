@@ -47,6 +47,7 @@ const ALPN_EXTENSION: u16 = 0x0010;
 
 /// The SOCKS web-traffic guard.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::exhaustive_structs, reason = "there is nothing to configure")]
 pub struct WebGuard;
 
 impl RelayGuard for WebGuard {
