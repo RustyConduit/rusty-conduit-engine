@@ -97,6 +97,7 @@ use crate::routing::{HostLevels, Inbound, OneOrMany, PortSpec, RuleConfig};
 /// A rule field that failed to compile (bad regex, CIDR, port range, time window, ...).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{field}`: {message}")]
+#[non_exhaustive]
 pub struct ConditionError {
     pub field: &'static str,
     pub message: String,
@@ -117,6 +118,7 @@ impl ConditionError {
 
 /// Local wall-clock time as seen by `weekday` / `time` conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocalTime {
     /// Day of week, `0` = Monday ... `6` = Sunday.
     pub weekday: u8,
@@ -126,10 +128,10 @@ pub struct LocalTime {
 
 impl LocalTime {
     /// Build from a weekday (`0` = Monday) and `hour:minute`.
-    pub fn new(weekday: u8, hour: u8, minute: u8) -> Self {
+    pub const fn new(weekday: u8, hour: u8, minute: u8) -> Self {
         Self {
             weekday: weekday % 7,
-            minute_of_day: u16::from(hour % 24) * 60 + u16::from(minute % 60),
+            minute_of_day: (hour % 24) as u16 * 60 + (minute % 60) as u16,
         }
     }
 
@@ -152,6 +154,7 @@ pub trait Clock: Send + Sync {
 
 /// The system clock in the local timezone.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::exhaustive_structs, reason = "there is nothing to configure")]
 pub struct SystemClock;
 
 /// `SystemClock`'s last answer, packed as `unix_minute << 14 | weekday << 11 | minute_of_day`
@@ -186,6 +189,7 @@ impl Clock for SystemClock {
 
 /// A clock frozen at one instant.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::exhaustive_structs, reason = "a fixed clock is one instant")]
 pub struct FixedClock(pub LocalTime);
 
 impl Clock for FixedClock {
@@ -202,6 +206,7 @@ pub trait Resolver: Send + Sync {
 
 /// The OS resolver (blocking `getaddrinfo`), without any caching.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::exhaustive_structs, reason = "there is nothing to configure")]
 pub struct SystemResolver;
 
 impl Resolver for SystemResolver {

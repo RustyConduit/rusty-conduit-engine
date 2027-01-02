@@ -36,12 +36,18 @@ use crate::upstream::DialerOptions;
 
 /// One reverse listener: `remote` on the remote end forwards to `local` on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReverseForward {
     pub remote: SocketAddr,
     pub local: SocketAddr,
 }
 
 impl ReverseForward {
+    /// Publish `remote` on the remote end and forward its connections to `local`.
+    pub const fn new(remote: SocketAddr, local: SocketAddr) -> Self {
+        Self { remote, local }
+    }
+
     /// The forward spec, `remote_ip:remote_port:local_ip:local_port` (IPv6 bracketed).
     pub fn spec(&self) -> String {
         format!("{}:{}", self.remote, self.local)

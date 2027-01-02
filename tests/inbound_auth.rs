@@ -99,6 +99,7 @@ impl Proxy {
         match record.await.expect("an access record").unwrap() {
             AccessRecord::Http(r) => (r.status.to_string(), r.target),
             AccessRecord::Socks(r) => (r.status, r.target),
+            other => panic!("unexpected record {other:?}"),
         }
     }
 

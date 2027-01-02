@@ -42,6 +42,7 @@ type SecretKey = Zeroizing<PrivatePkcs8KeyDer<'static>>;
 
 /// Errors raised while loading or validating the MITM CA.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CaError {
     #[error("failed to read MITM CA file {path}: {source}")]
     Read {

@@ -32,6 +32,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// firewall / VPN state alive during long silent periods and let dead peers be detected after
 /// roughly `idle + interval * retries`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeepaliveSettings {
     /// Idle time before the first probe is sent.
     pub idle: Duration,
@@ -48,6 +49,15 @@ impl KeepaliveSettings {
         interval: Duration::from_secs(10),
         retries: 5,
     };
+
+    /// First probe after `idle`, then one every `interval`; give up after `retries` misses.
+    pub const fn new(idle: Duration, interval: Duration, retries: u32) -> Self {
+        Self {
+            idle,
+            interval,
+            retries,
+        }
+    }
 
     /// Enable `SO_KEEPALIVE` on `stream` with these parameters. On platforms without
     /// per-socket interval / retry control only the idle time is applied.

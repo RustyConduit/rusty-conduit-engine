@@ -50,7 +50,25 @@ This comes first, because a hidden type needs none of the changes below.
 - **Structs the apps build with a literal** need a constructor or `Default` first, because
   `#[non_exhaustive]` forbids literals outside the crate: `RoutingState`, `RoutingConfig`,
   `RuleConfig`, `SocksLogRecord`, `KeepaliveSettings`, `RouteRequest`, and `ReverseForward`.
-  The GUI's `RoutingState { router, ..saved }` becomes a method such as `with_router`.
+  The GUI's `RoutingState { router, ..saved }` becomes `with_router`. Porting the apps showed
+  that `PassphraseError`, `RouteBlocked`, `AccessDenied`, and `HostLevels` need one as well.
+
+Clippy's `exhaustive_enums` and `exhaustive_structs` enforce this rule in CI: a public type is
+marked, or it allows the lint and says why. Closed on purpose:
+
+| Type | Why it cannot grow |
+| :--- | :--- |
+| `OneOrMany` | One or many leaves no third case |
+| `UpstreamTlsVerification` | All, some, or none. Apps report it to the user, and a catch-all arm could hide an unsafe mode |
+| `SystemClock`, `SystemResolver`, `WebGuard` | Nothing to configure |
+| `FixedClock` | A fixed clock is one instant |
+| `Shared*` flag structs | `shared_cli_flags!` creates them inside the app, where the attribute has no effect. Apps fill them through clap or `Default`, never with a literal |
+| `test_support` types | Not covered by the promise (see section 5) |
+
+The attribute does not cover two things, so these rules do:
+
+- The fields of an existing enum variant never change; new information gets a new variant.
+- A public trait gains only methods that have a default body.
 
 ### 3. Secrets wipe themselves
 

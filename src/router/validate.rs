@@ -19,6 +19,7 @@ use super::condition::{BypassList, ConditionError, RuleMatcher};
 
 /// A routing configuration that cannot be compiled.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RouterError {
     #[error("{location}: invalid condition {source}")]
     InvalidRule {

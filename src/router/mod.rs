@@ -41,6 +41,7 @@ pub use validate::RouterError;
 
 /// One routing query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteRequest<'a> {
     pub inbound: Inbound,
     /// Hostname or IP literal (brackets and a trailing dot are tolerated).
@@ -64,10 +65,23 @@ impl<'a> RouteRequest<'a> {
             url: None,
         }
     }
+
+    /// Set the scheme (see [`Self::scheme`](#structfield.scheme)).
+    pub fn with_scheme(mut self, scheme: Option<&'a str>) -> Self {
+        self.scheme = scheme;
+        self
+    }
+
+    /// Set the full URL (see [`Self::url`](#structfield.url)).
+    pub fn with_url(mut self, url: Option<&'a str>) -> Self {
+        self.url = url;
+        self
+    }
 }
 
 /// Which rule table produced a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableKind {
     Unified,
     Http,
@@ -92,6 +106,7 @@ impl fmt::Display for TableKind {
 
 /// One element of a resolved failover chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedTarget {
     /// The profile name as written in the rule / default target.
     pub name: String,
@@ -120,6 +135,7 @@ pub const DEFAULT_RULE_LABEL: &str = "<default>";
 
 /// The outcome of routing one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteDecision {
     pub table: TableKind,
     /// Name of the matched rule (`name`, or `<table> rule #N`); `None` = table default.
@@ -558,6 +574,7 @@ impl Router {
 
 /// A `test-route` target: `HOST`, `HOST:PORT`, `[V6]:PORT`, bare IPv6, or a full URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParsedTarget {
     pub host: String,
     pub port: u16,

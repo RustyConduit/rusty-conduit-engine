@@ -53,6 +53,7 @@ pub use socks4a::Socks4aDialer;
 pub use socks5::Socks5Dialer;
 
 /// A connected upstream byte stream.
+#[non_exhaustive]
 pub enum UpstreamStream {
     /// Plain TCP (direct dials, SOCKS proxies, `http` proxies).
     Tcp(TcpStream),
@@ -194,11 +195,19 @@ pub trait UpstreamDialer: Send + Sync {
 /// with [`is_route_blocked`] / [`RouteBlocked::from_io`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("route blocked by profile `{profile}`")]
+#[non_exhaustive]
 pub struct RouteBlocked {
     pub profile: String,
 }
 
 impl RouteBlocked {
+    /// The route ended at `profile`, which refuses the connection.
+    pub fn new(profile: impl Into<String>) -> Self {
+        Self {
+            profile: profile.into(),
+        }
+    }
+
     /// Wrap as an [`io::Error`] of kind `PermissionDenied`.
     pub fn into_io(self) -> io::Error {
         io::Error::new(io::ErrorKind::PermissionDenied, self)
@@ -222,6 +231,7 @@ pub fn is_route_blocked(err: &io::Error) -> bool {
 /// [`RouteBlocked`], filter [`AccessDenied`](crate::filter::AccessDenied), or a bare
 /// [`io::ErrorKind`] — so the HTTP (`403`/`504`/`502`) and SOCKS reply-code mappings agree.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DialError {
     /// The route resolved to a `block` profile.
     #[error("route blocked by profile `{profile}`")]
@@ -415,6 +425,7 @@ pub(crate) fn validate_target(host: &str, port: u16) -> Result<(), &'static str>
 
 /// A successful dial: the stream plus metadata for access logging.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct DialOutcome {
     pub stream: UpstreamStream,
     /// Name of the profile that connected.
@@ -427,6 +438,7 @@ pub struct DialOutcome {
 
 /// Error building a dialer from a profile.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum UpstreamError {
     #[error(transparent)]
     Routing(#[from] RoutingError),

@@ -52,6 +52,7 @@ pub const PROFILE_BLOCK: &str = "block";
 /// Errors raised while validating the routing / profile model. Every variant is `FATAL` at
 /// startup (and rejects the candidate configuration on hot-reload).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RoutingError {
     #[error("invalid profile `{profile}`: {message}")]
     InvalidProfile { profile: String, message: String },
@@ -77,6 +78,7 @@ pub enum RoutingError {
 /// Inbound protocol family (`inbound = "http" | "socks"` rule matcher).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Inbound {
     Http,
     Socks,
@@ -99,6 +101,7 @@ impl fmt::Display for Inbound {
 /// Error parsing an [`Inbound`] name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid inbound `{0}` (expected `http` or `socks`)")]
+#[non_exhaustive]
 pub struct ParseInboundError(pub String);
 
 impl FromStr for Inbound {
@@ -116,6 +119,7 @@ impl FromStr for Inbound {
 /// A TOML value that may be written as a single item or as a list (`"a"` or `["a", "b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "one or many leaves no third case")]
 pub enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
@@ -138,6 +142,7 @@ pub type Target = OneOrMany<String>;
 /// One `port` matcher entry: a number (`443`) or an inclusive range string (`"8000-8080"`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum PortSpec {
     Port(u16),
     Range(String),
@@ -146,6 +151,7 @@ pub enum PortSpec {
 /// `host_levels = { min = M, max = N }` matcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct HostLevels {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min: Option<u32>,
@@ -153,10 +159,18 @@ pub struct HostLevels {
     pub max: Option<u32>,
 }
 
+impl HostLevels {
+    /// Match hostnames with at least `min` and at most `max` labels (`None` = no limit).
+    pub const fn new(min: Option<u32>, max: Option<u32>) -> Self {
+        Self { min, max }
+    }
+}
+
 /// One `[[routing.rules]]` entry, as written in the file. Matching semantics live in the
 /// router; here every field is only parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RuleConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -204,9 +218,38 @@ pub struct RuleConfig {
     pub target: Target,
 }
 
+impl RuleConfig {
+    /// A rule that sends traffic to `target`, with no matcher set yet.
+    pub fn new(target: Target) -> Self {
+        Self {
+            name: None,
+            inbound: None,
+            host: None,
+            host_wildcard: None,
+            host_regex: None,
+            cidr: None,
+            ip: None,
+            port: None,
+            host_levels: None,
+            bypass: None,
+            weekday: None,
+            time: None,
+            url_wildcard: None,
+            url_regex: None,
+            keyword: None,
+            match_all: false,
+            disabled: false,
+            resolve_dns: None,
+            bypass_mitm: false,
+            target,
+        }
+    }
+}
+
 /// `[routing.http]` / `[routing.socks]` split override table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RoutingTableConfig {
     /// Fallback when no rule matches (if absent: `[routing].default` when `inherit`, else `direct`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,6 +264,7 @@ pub struct RoutingTableConfig {
 /// Unified `[routing]` table plus optional split overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RoutingConfig {
     #[serde(default = "default_target")]
     pub default: Target,
@@ -252,6 +296,14 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
+    /// Send all traffic to the profile named `profile`, with no rules.
+    pub fn all_to(profile: impl Into<String>) -> Self {
+        Self {
+            default: OneOrMany::One(profile.into()),
+            ..Self::default()
+        }
+    }
+
     /// Total number of rules across the unified and split tables.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -282,6 +334,7 @@ impl RoutingConfig {
 /// Upstream profile type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ProfileType {
     Direct,
     Block,
@@ -334,6 +387,7 @@ impl fmt::Display for ProfileType {
 /// must not keep secrets inline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ProfileConfig {
     #[serde(rename = "type")]
     pub kind: ProfileType,
@@ -751,6 +805,7 @@ pub(crate) fn read_text_file(path: &Path, max_bytes: u64) -> io::Result<Zeroizin
 // Compiled routing state
 // ---------------------------------------------------------------------------
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RoutingSetupError {
     #[error(transparent)]
     Router(#[from] RouterError),
@@ -763,6 +818,7 @@ pub enum RoutingSetupError {
 /// profiles usable for absolute-form plain HTTP forwarding, the global destination filter,
 /// timeouts, keepalive, and the generation that produced it. Cheap to clone.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RoutingState {
     pub router: Arc<Router>,
     pub registry: Arc<ProfileRegistry>,
@@ -826,6 +882,7 @@ impl TrafficCounters {
 
 /// A point-in-time copy of [`TrafficCounters`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TrafficSnapshot {
     /// Requests / tunnels / SOCKS sessions currently in flight.
     pub active: u64,
@@ -1041,6 +1098,7 @@ fn is_ip_literal(host: &str) -> bool {
 /// A routing view fixed when it was pinned ([`RouteResolver::pin`]): its `resolve` and
 /// `state` stay consistent with each other.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum PinnedRouting {
     /// One snapshot of a built-in resolver; pinning only clones the `Arc`.
     State(Arc<RoutingState>),
@@ -1224,6 +1282,12 @@ impl RoutingState {
         dialer: HttpConnectDialer,
     ) -> Self {
         Arc::make_mut(&mut self.forward_proxies).insert(name.into(), dialer);
+        self
+    }
+
+    /// Route with `router` instead, keeping the dialers, settings, and counters.
+    pub fn with_router(mut self, router: impl Into<Arc<Router>>) -> Self {
+        self.router = router.into();
         self
     }
 
@@ -1874,28 +1938,7 @@ inherit = true
     #[test]
     fn serialize_omits_defaults() {
         let routing = RoutingConfig {
-            rules: vec![RuleConfig {
-                name: None,
-                inbound: None,
-                host: None,
-                host_wildcard: None,
-                host_regex: None,
-                cidr: None,
-                ip: None,
-                port: None,
-                host_levels: None,
-                bypass: None,
-                weekday: None,
-                time: None,
-                url_wildcard: None,
-                url_regex: None,
-                keyword: None,
-                match_all: false,
-                disabled: false,
-                resolve_dns: None,
-                bypass_mitm: false,
-                target: OneOrMany::One(PROFILE_DIRECT.to_string()),
-            }],
+            rules: vec![RuleConfig::new(OneOrMany::One(PROFILE_DIRECT.to_string()))],
             ..RoutingConfig::default()
         };
 

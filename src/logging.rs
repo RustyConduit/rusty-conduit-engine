@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 
 /// Diagnostic verbosity, ordered from least to most verbose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum LogLevel {
     Quiet,
     Fatal,
@@ -89,6 +90,7 @@ impl FromStr for LogLevel {
 
 /// Access/SOCKS log record format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LogFormat {
     /// Human-readable logfmt (`key=value` pairs).
     Text,
@@ -273,6 +275,7 @@ pub(crate) use {log_at, log_debug, log_error, log_info, log_verbose};
 /// Optional traffic direction tag emitted right after `kind=` in access logs (used by
 /// consumers that run both forward and reverse listeners, such as `rusty-conduit-ssh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ProxyDirection {
     Forward,
     Reverse,
@@ -298,6 +301,7 @@ impl fmt::Display for ProxyDirection {
 /// `rule`, `profile`, and `upstream` carry the routing decision that served the request;
 /// `upstream` is always redacted so credentials never reach the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HttpAccessRecord {
     pub ts: OffsetDateTime,
     /// Optional direction tag (`forward` / `reverse`), omitted when `None`.
@@ -325,6 +329,7 @@ pub struct HttpAccessRecord {
 /// `rule`, `profile`, and `upstream` carry the routing decision that served the connection;
 /// `upstream` is always redacted so credentials never reach the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SocksLogRecord {
     pub ts: OffsetDateTime,
     /// Optional direction tag (`forward` / `reverse`), omitted when `None`.
@@ -347,8 +352,37 @@ pub struct SocksLogRecord {
     pub duration_ms: u64,
 }
 
+impl SocksLogRecord {
+    /// A record of `client` asking for `target`. The direction, routing, and status are empty
+    /// and the counters are zero; set them on the returned value.
+    pub fn new(
+        ts: OffsetDateTime,
+        client: SocketAddr,
+        proto: impl Into<String>,
+        cmd: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Self {
+        Self {
+            ts,
+            direction: None,
+            client,
+            proto: proto.into(),
+            cmd: cmd.into(),
+            target: target.into(),
+            rule: String::new(),
+            profile: String::new(),
+            upstream: String::new(),
+            status: String::new(),
+            bytes_in: 0,
+            bytes_out: 0,
+            duration_ms: 0,
+        }
+    }
+}
+
 /// A structured access record, as delivered to an [`AccessRecordSink`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccessRecord {
     Http(HttpAccessRecord),
     Socks(SocksLogRecord),

@@ -26,6 +26,7 @@ pub(crate) const DEPRECATED_CERT_CACHE_MAX_NOTICE: &str =
 /// `ConfigError::InvalidFileValue`, so a CLI can map it field for field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid value for `{key}` in config file: {message}")]
+#[non_exhaustive]
 pub struct FileValueError {
     /// Dotted key, for example `mitm.cert_ttl`.
     pub key: &'static str,
@@ -49,6 +50,7 @@ pub fn file_duration(
 /// `[mitm]` table of a CLI config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct FileMitmConfig {
     pub ca_cert: Option<PathBuf>,
     pub ca_key: Option<PathBuf>,
@@ -74,6 +76,7 @@ pub struct FileMitmConfig {
 /// `[logging]` table of a CLI config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct FileLoggingConfig {
     pub level: Option<String>,
     pub format: Option<String>,
@@ -101,6 +104,7 @@ pub struct MitmCliValues {
 
 /// Merged MITM settings, plus any deprecation notices for the CLI to print.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MitmSettings {
     pub ca_cert: Option<PathBuf>,
     pub ca_key: Option<PathBuf>,
@@ -163,6 +167,7 @@ pub struct LoggingCliValues {
 
 /// Merged logging settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoggingSettings {
     pub level: LogLevel,
     pub format: LogFormat,
@@ -208,6 +213,7 @@ pub fn merge_logging(
 /// one of the three password keys may be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct FileAuthConfig {
     pub username: Option<String>,
     pub password: Option<Secret>,

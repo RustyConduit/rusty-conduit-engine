@@ -19,6 +19,9 @@
 
 // A type that a public item exposes must have a public path.
 #![warn(unnameable_types)]
+// Adding a field or variant must not break a caller: mark a public type `#[non_exhaustive]`, or
+// allow the lint on it with the reason it can never grow.
+#![warn(clippy::exhaustive_enums, clippy::exhaustive_structs)]
 
 pub mod auth;
 pub mod blocklist;
@@ -44,6 +47,7 @@ pub mod cli_support;
 pub mod import;
 /// Fixtures for consumers' tests (feature `test-support`, off by default).
 #[cfg(feature = "test-support")]
+#[allow(clippy::exhaustive_structs, reason = "not covered by semver")]
 pub mod test_support;
 
 #[cfg(test)]

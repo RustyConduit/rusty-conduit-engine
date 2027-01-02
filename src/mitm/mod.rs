@@ -40,6 +40,7 @@ pub const DEFAULT_MITM_CERT_CACHE_MAX: usize = 10_240;
 
 /// Where the MITM CA comes from (only present when MITM mode is ON).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaSource {
     Pem { cert: PathBuf, key: PathBuf },
     Pkcs12 { path: PathBuf },
@@ -47,6 +48,10 @@ pub enum CaSource {
 
 /// How HTTPS MITM verifies upstream server certificates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::exhaustive_enums,
+    reason = "all, some, or none; an app that reports it must never fall back to a guess"
+)]
 pub enum UpstreamTlsVerification {
     /// Verify every upstream server certificate with the OS trust store (default).
     #[default]
@@ -122,14 +127,26 @@ impl MitmOptions {
 /// The CA passphrase file could not be read.
 #[derive(Debug, thiserror::Error)]
 #[error("failed to read passphrase file {path}: {source}")]
+#[non_exhaustive]
 pub struct PassphraseError {
     pub path: PathBuf,
     #[source]
     pub source: std::io::Error,
 }
 
+impl PassphraseError {
+    /// Reading `path` failed with `source`.
+    pub fn new(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self {
+            path: path.into(),
+            source,
+        }
+    }
+}
+
 /// Startup failures while enabling MITM mode (all are `FATAL`).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MitmError {
     #[error(transparent)]
     Passphrase(#[from] PassphraseError),
@@ -143,6 +160,7 @@ pub enum MitmError {
 
 /// Everything MITM mode needs at runtime, built once at startup.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct MitmState {
     pub interceptor: MitmInterceptor,
     pub cache: Arc<CertCache>,

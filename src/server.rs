@@ -103,6 +103,7 @@ pub type HandlerFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 ///
 /// For sniffed connections the first byte has only been peeked, so it is still unread.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Connection {
     pub stream: TcpStream,
     pub peer: SocketAddr,
@@ -248,6 +249,7 @@ pub use crate::routing::{RouteResolver, RoutingSetupError, RoutingState, SharedR
 
 /// What a listener accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ListenerRole {
     /// HTTP/HTTPS only.
     Http,
@@ -331,6 +333,7 @@ impl ServerOptions {
 /// Which socket addresses to bind. Unlike [`ServerOptions`] ports, a socket address with port `0`
 /// here means "OS-assigned ephemeral port" (useful in tests); disabled listeners are `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ListenPlan {
     Separate {
         http: Option<SocketAddr>,
@@ -356,6 +359,7 @@ impl ListenPlan {
 
 /// Errors raised while starting the server. All are `FATAL`.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServerError {
     #[error("failed to bind {role} listener on {addr}: {source}")]
     Bind {
@@ -370,6 +374,7 @@ pub enum ServerError {
 
 /// Outcome of a completed [`Server::run`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShutdownReport {
     /// `true` if every in-flight connection finished within the drain timeout. When
     /// `false`, the remaining connection tasks were aborted.

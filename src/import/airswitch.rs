@@ -48,6 +48,7 @@ const MAX_FLAT_RULES: usize = 50_000;
 
 /// Errors that stop an import (everything else is a warning).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ImportError {
     #[error("not an AirSwitch backup: {0}")]
     Parse(String),
@@ -101,6 +102,7 @@ pub struct ImportOptions {
 
 /// One emitted `[profiles.<key>]` table.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ImportedProfile {
     /// TOML key (slug).
     pub key: String,
@@ -114,6 +116,7 @@ pub struct ImportedProfile {
 
 /// One emitted `[[routing.rules]]` entry.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ImportedRule {
     pub rule: RuleConfig,
     /// Comment lines written above the rule.
@@ -124,6 +127,7 @@ pub struct ImportedRule {
 
 /// The result of an import, ready to be rendered as TOML.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Imported {
     pub profiles: Vec<ImportedProfile>,
     pub rules: Vec<ImportedRule>,

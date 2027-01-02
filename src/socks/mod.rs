@@ -66,6 +66,7 @@ const GUARD_MORE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Decision returned by a [`RelayGuard`] for the first client → upstream chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GuardVerdict {
     /// Forward the chunk and continue relaying.
     Allow,
@@ -90,6 +91,7 @@ pub trait RelayGuard: Send + Sync + 'static {
 
 /// Destination host of a SOCKS request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TargetHost {
     Ip(IpAddr),
     Domain(String),
@@ -97,6 +99,7 @@ pub enum TargetHost {
 
 /// Destination of a SOCKS `CONNECT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SocksTarget {
     pub host: TargetHost,
     pub port: u16,
@@ -124,6 +127,7 @@ impl fmt::Display for SocksTarget {
 
 /// Why a SOCKS request failed; maps to SOCKS5 reply codes and log `status=` labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Failure {
     General,
     /// Route blocked (`block` profile) or destination denied by the global filter.
