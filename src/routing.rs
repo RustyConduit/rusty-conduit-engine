@@ -86,7 +86,7 @@ pub enum Inbound {
 
 impl Inbound {
     /// Every inbound family, in display order.
-    pub const ALL: [Inbound; 2] = [Inbound::Http, Inbound::Socks];
+    pub const ALL: &'static [Inbound] = &[Inbound::Http, Inbound::Socks];
 }
 
 impl fmt::Display for Inbound {
@@ -1659,7 +1659,7 @@ mod tests {
 
     #[test]
     fn inbound_parses_and_displays() {
-        for i in Inbound::ALL {
+        for &i in Inbound::ALL {
             assert_eq!(i.to_string().parse::<Inbound>().unwrap(), i);
         }
         assert!("ftp".parse::<Inbound>().is_err());

@@ -329,7 +329,7 @@ macro_rules! shared_cli_flags {
                 long,
                 value_name = "LEVEL",
                 env = concat!($prefix, "LOG_LEVEL"),
-                help = "Log level: QUIET, FATAL, ERROR, INFO, DEBUG, VERBOSE (case-insensitive) [default: INFO]"
+                help = "Log level: QUIET, FATAL, ERROR, WARN, INFO, DEBUG, VERBOSE (case-insensitive) [default: INFO]"
             )]
             pub log_level: Option<$crate::logging::LogLevel>,
 

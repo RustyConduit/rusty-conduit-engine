@@ -65,10 +65,12 @@ marked, or it allows the lint and says why. Closed on purpose:
 | `Shared*` flag structs | `shared_cli_flags!` creates them inside the app, where the attribute has no effect. Apps fill them through clap or `Default`, never with a literal |
 | `test_support` types | Not covered by the promise (see section 5) |
 
-The attribute does not cover two things, so these rules do:
+The attribute does not cover everything, so these rules do:
 
 - The fields of an existing enum variant never change; new information gets a new variant.
 - A public trait gains only methods that have a default body.
+- A public list constant is a slice, not an array, whose length is part of its type
+  (`LogLevel::ALL`, `Inbound::ALL`).
 
 ### 3. Secrets wipe themselves
 

@@ -37,16 +37,20 @@ pub enum LogLevel {
     Quiet,
     Fatal,
     Error,
+    /// Something works but is less safe or less complete than it looks.
+    Warn,
     Info,
     Debug,
     Verbose,
 }
 
 impl LogLevel {
-    pub const ALL: [LogLevel; 6] = [
+    /// Every level, least verbose first.
+    pub const ALL: &'static [LogLevel] = &[
         LogLevel::Quiet,
         LogLevel::Fatal,
         LogLevel::Error,
+        LogLevel::Warn,
         LogLevel::Info,
         LogLevel::Debug,
         LogLevel::Verbose,
@@ -57,6 +61,7 @@ impl LogLevel {
             LogLevel::Quiet => "QUIET",
             LogLevel::Fatal => "FATAL",
             LogLevel::Error => "ERROR",
+            LogLevel::Warn => "WARN",
             LogLevel::Info => "INFO",
             LogLevel::Debug => "DEBUG",
             LogLevel::Verbose => "VERBOSE",
@@ -80,10 +85,11 @@ impl FromStr for LogLevel {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         LogLevel::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|l| l.as_str().eq_ignore_ascii_case(s.trim()))
             .ok_or_else(|| {
-                format!("invalid log level {s:?} (expected QUIET, FATAL, ERROR, INFO, DEBUG, or VERBOSE)")
+                format!("invalid log level {s:?} (expected QUIET, FATAL, ERROR, WARN, INFO, DEBUG, or VERBOSE)")
             })
     }
 }
@@ -200,6 +206,9 @@ impl Logger {
     }
     pub fn error(&self, msg: impl fmt::Display) {
         self.log(LogLevel::Error, msg);
+    }
+    pub fn warn(&self, msg: impl fmt::Display) {
+        self.log(LogLevel::Warn, msg);
     }
     pub fn info(&self, msg: impl fmt::Display) {
         self.log(LogLevel::Info, msg);
@@ -1298,6 +1307,7 @@ mod tests {
             ("quiet", LogLevel::Quiet),
             ("FATAL", LogLevel::Fatal),
             ("Error", LogLevel::Error),
+            ("warn", LogLevel::Warn),
             ("info", LogLevel::Info),
             ("DeBuG", LogLevel::Debug),
             ("VERBOSE", LogLevel::Verbose),
@@ -1308,7 +1318,8 @@ mod tests {
         assert!("trace".parse::<LogLevel>().is_err());
         assert!(LogLevel::Quiet < LogLevel::Fatal);
         assert!(LogLevel::Fatal < LogLevel::Error);
-        assert!(LogLevel::Error < LogLevel::Info);
+        assert!(LogLevel::Error < LogLevel::Warn);
+        assert!(LogLevel::Warn < LogLevel::Info);
         assert!(LogLevel::Info < LogLevel::Debug);
         assert!(LogLevel::Debug < LogLevel::Verbose);
         assert_eq!("TEXT".parse::<LogFormat>().unwrap(), LogFormat::Text);
@@ -1318,7 +1329,7 @@ mod tests {
 
     #[test]
     fn stdout_dump_only_at_debug_and_verbose() {
-        for l in LogLevel::ALL {
+        for &l in LogLevel::ALL {
             let expected = matches!(l, LogLevel::Debug | LogLevel::Verbose);
             assert_eq!(l.dumps_access_to_stdout(), expected, "{l}");
         }
@@ -1432,11 +1443,12 @@ mod tests {
         let all = [
             LogLevel::Fatal,
             LogLevel::Error,
+            LogLevel::Warn,
             LogLevel::Info,
             LogLevel::Debug,
             LogLevel::Verbose,
         ];
-        for configured in LogLevel::ALL {
+        for &configured in LogLevel::ALL {
             let buf = Buf::default();
             let logger = Logger::with_writer(configured, Box::new(buf.clone()));
             for l in all {
@@ -1464,9 +1476,11 @@ mod tests {
         let logger = Logger::with_writer(LogLevel::Info, Box::new(buf.clone()));
         logger.info("hello world");
         logger.fatal("boom");
+        logger.warn("careful");
         let out = buf.text();
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with(" WARN    careful"), "{}", lines[2]);
         assert!(lines[0].ends_with(" INFO    hello world"), "{}", lines[0]);
         assert!(lines[1].ends_with(" FATAL   boom"), "{}", lines[1]);
         assert!(lines[0].as_bytes()[4] == b'-' && lines[0].contains('T'));
@@ -1478,6 +1492,7 @@ mod tests {
             LogLevel::Quiet,
             LogLevel::Fatal,
             LogLevel::Error,
+            LogLevel::Warn,
             LogLevel::Info,
         ] {
             let http = temp_path("http");
