@@ -110,7 +110,7 @@ macro_rules! shared_cli_flags {
 
         /// `--auth-user`, `--auth-password`, `--auth-password-file` (see
         /// `rusty_conduit_engine::shared_cli_flags!`). `Debug` redacts the password.
-        #[derive(::std::clone::Clone, ::std::default::Default, ::clap::Args)]
+        #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedAuthFlags {
             #[arg(
                 long,
@@ -127,7 +127,7 @@ macro_rules! shared_cli_flags {
                 hide_env_values = true,
                 help = "Password clients must present (prefer the env var or a password file)"
             )]
-            pub auth_password: Option<::std::string::String>,
+            pub auth_password: Option<$crate::secret::Secret>,
 
             #[arg(
                 long,
@@ -136,19 +136,6 @@ macro_rules! shared_cli_flags {
                 help = "File containing the password clients must present (trailing newline is trimmed)"
             )]
             pub auth_password_file: Option<::std::path::PathBuf>,
-        }
-
-        impl ::std::fmt::Debug for SharedAuthFlags {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.debug_struct("SharedAuthFlags")
-                    .field("auth_user", &self.auth_user)
-                    .field(
-                        "auth_password",
-                        &self.auth_password.as_ref().map(|_| "<redacted>"),
-                    )
-                    .field("auth_password_file", &self.auth_password_file)
-                    .finish()
-            }
         }
 
         /// `--max-connections`, the TCP keepalive flags, `--allow`, `--block`, `--block-list`,
@@ -231,7 +218,7 @@ macro_rules! shared_cli_flags {
 
         /// The MITM, error-page, and logging flags (see
         /// `rusty_conduit_engine::shared_cli_flags!`). `Debug` redacts the CA passphrase.
-        #[derive(::std::clone::Clone, ::std::default::Default, ::clap::Args)]
+        #[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::default::Default, ::clap::Args)]
         pub struct SharedMitmLogFlags {
             #[arg(
                 long,
@@ -264,7 +251,7 @@ macro_rules! shared_cli_flags {
                 hide_env_values = true,
                 help = "Passphrase for the PKCS#12 bundle or encrypted PEM key (prefer the env var or a passphrase file)"
             )]
-            pub mitm_ca_passphrase: Option<::std::string::String>,
+            pub mitm_ca_passphrase: Option<$crate::secret::Secret>,
 
             #[arg(
                 long,
@@ -369,32 +356,6 @@ macro_rules! shared_cli_flags {
                 help = "Optional file path for SOCKS4/4a/5 connection logs"
             )]
             pub socks_log: Option<::std::path::PathBuf>,
-        }
-
-        impl ::std::fmt::Debug for SharedMitmLogFlags {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.debug_struct("SharedMitmLogFlags")
-                    .field("mitm_ca_cert", &self.mitm_ca_cert)
-                    .field("mitm_ca_key", &self.mitm_ca_key)
-                    .field("mitm_ca_p12", &self.mitm_ca_p12)
-                    .field(
-                        "mitm_ca_passphrase",
-                        &self.mitm_ca_passphrase.as_ref().map(|_| "<redacted>"),
-                    )
-                    .field("mitm_ca_passphrase_file", &self.mitm_ca_passphrase_file)
-                    .field("mitm_cert_ttl", &self.mitm_cert_ttl)
-                    .field("mitm_cert_cache_max_entries", &self.mitm_cert_cache_max_entries)
-                    .field("mitm_insecure_host", &self.mitm_insecure_host)
-                    .field("mitm_bypass_host", &self.mitm_bypass_host)
-                    .field("mitm_insecure", &self.mitm_insecure)
-                    .field("socks_block_web", &self.socks_block_web)
-                    .field("error_page", &self.error_page)
-                    .field("log_level", &self.log_level)
-                    .field("log_format", &self.log_format)
-                    .field("http_access_log", &self.http_access_log)
-                    .field("socks_log", &self.socks_log)
-                    .finish()
-            }
         }
     };
 }

@@ -652,7 +652,7 @@ impl<'a> Converter<'a> {
             if let Some(user) = str_field(c, "username").filter(|u| !u.is_empty()) {
                 cfg.username = Some(user.to_string());
                 if let Some(pass) = str_field(c, "password").filter(|p| !p.is_empty()) {
-                    cfg.password = Some(pass.to_string());
+                    cfg.password = Some(pass.into());
                     has_password = true;
                 }
             }
@@ -1773,7 +1773,7 @@ mod tests {
         assert_eq!(p.key, "corp");
         assert_eq!(p.config.kind, ProfileType::Http);
         assert_eq!(p.config.username.as_deref(), Some("alice"));
-        assert_eq!(p.config.password.as_deref(), Some("s3cret"));
+        assert_eq!(p.config.password, Some("s3cret".into()));
         assert_eq!(p.config.bypass, ["127.0.0.1", "[::1]", "<local>"]);
         assert!(imp.warnings.iter().any(|w| w.contains("plaintext")));
         assert!(!imp.warnings.iter().any(|w| w.contains("s3cret")));

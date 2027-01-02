@@ -7,17 +7,16 @@
 //! (keepalive, `allow` / `block`) stay in each CLI. The CLI parses its TOML and passes the tables
 //! in; the only file read here is the password file, by [`AuthSettings::resolve`].
 
-use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use crate::auth::{InboundAuth, InboundAuthError};
 use crate::logging::{LogFormat, LogLevel};
 use crate::mitm::{DEFAULT_MITM_CERT_CACHE_MAX, DEFAULT_MITM_CERT_TTL};
 use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
+use crate::secret::Secret;
 
 /// Notice emitted when a file still uses the deprecated `mitm.cert_cache_max` key.
 pub(crate) const DEPRECATED_CERT_CACHE_MAX_NOTICE: &str =
@@ -48,13 +47,13 @@ pub fn file_duration(
 }
 
 /// `[mitm]` table of a CLI config file.
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileMitmConfig {
     pub ca_cert: Option<PathBuf>,
     pub ca_key: Option<PathBuf>,
     pub ca_p12: Option<PathBuf>,
-    pub ca_passphrase: Option<String>,
+    pub ca_passphrase: Option<Secret>,
     pub ca_passphrase_file: Option<PathBuf>,
     /// Human-readable duration such as `30m`, `1h`, or `3600s`.
     pub cert_ttl: Option<String>,
@@ -72,27 +71,6 @@ pub struct FileMitmConfig {
     pub bypass_hosts: Vec<String>,
 }
 
-impl fmt::Debug for FileMitmConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileMitmConfig")
-            .field("ca_cert", &self.ca_cert)
-            .field("ca_key", &self.ca_key)
-            .field("ca_p12", &self.ca_p12)
-            .field(
-                "ca_passphrase",
-                &self.ca_passphrase.as_ref().map(|_| "<redacted>"),
-            )
-            .field("ca_passphrase_file", &self.ca_passphrase_file)
-            .field("cert_ttl", &self.cert_ttl)
-            .field("cert_cache_max_entries", &self.cert_cache_max_entries)
-            .field("cert_cache_max", &self.cert_cache_max)
-            .field("insecure_hosts", &self.insecure_hosts)
-            .field("insecure", &self.insecure)
-            .field("bypass_hosts", &self.bypass_hosts)
-            .finish()
-    }
-}
-
 /// `[logging]` table of a CLI config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,13 +83,13 @@ pub struct FileLoggingConfig {
 
 /// MITM values from the command line or environment, before the file is merged. Empty lists
 /// and `None` mean "not given".
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MitmCliValues {
     pub ca_cert: Option<PathBuf>,
     pub ca_key: Option<PathBuf>,
     pub ca_p12: Option<PathBuf>,
-    pub ca_passphrase: Option<String>,
+    pub ca_passphrase: Option<Secret>,
     pub ca_passphrase_file: Option<PathBuf>,
     pub cert_ttl: Option<Duration>,
     pub cert_cache_max_entries: Option<usize>,
@@ -121,33 +99,13 @@ pub struct MitmCliValues {
     pub insecure: Option<bool>,
 }
 
-impl fmt::Debug for MitmCliValues {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MitmCliValues")
-            .field("ca_cert", &self.ca_cert)
-            .field("ca_key", &self.ca_key)
-            .field("ca_p12", &self.ca_p12)
-            .field(
-                "ca_passphrase",
-                &self.ca_passphrase.as_ref().map(|_| "<redacted>"),
-            )
-            .field("ca_passphrase_file", &self.ca_passphrase_file)
-            .field("cert_ttl", &self.cert_ttl)
-            .field("cert_cache_max_entries", &self.cert_cache_max_entries)
-            .field("insecure_hosts", &self.insecure_hosts)
-            .field("bypass_hosts", &self.bypass_hosts)
-            .field("insecure", &self.insecure)
-            .finish()
-    }
-}
-
 /// Merged MITM settings, plus any deprecation notices for the CLI to print.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MitmSettings {
     pub ca_cert: Option<PathBuf>,
     pub ca_key: Option<PathBuf>,
     pub ca_p12: Option<PathBuf>,
-    pub ca_passphrase: Option<String>,
+    pub ca_passphrase: Option<Secret>,
     pub ca_passphrase_file: Option<PathBuf>,
     pub cert_ttl: Duration,
     pub cert_cache_max_entries: usize,
@@ -156,27 +114,6 @@ pub struct MitmSettings {
     pub insecure: bool,
     /// For example, that `mitm.cert_cache_max` is deprecated.
     pub notices: Vec<String>,
-}
-
-impl fmt::Debug for MitmSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MitmSettings")
-            .field("ca_cert", &self.ca_cert)
-            .field("ca_key", &self.ca_key)
-            .field("ca_p12", &self.ca_p12)
-            .field(
-                "ca_passphrase",
-                &self.ca_passphrase.as_ref().map(|_| "<redacted>"),
-            )
-            .field("ca_passphrase_file", &self.ca_passphrase_file)
-            .field("cert_ttl", &self.cert_ttl)
-            .field("cert_cache_max_entries", &self.cert_cache_max_entries)
-            .field("insecure_hosts", &self.insecure_hosts)
-            .field("bypass_hosts", &self.bypass_hosts)
-            .field("insecure", &self.insecure)
-            .field("notices", &self.notices)
-            .finish()
-    }
 }
 
 /// Merge `[mitm]` with the command line: each value comes from the command line, else the
@@ -269,68 +206,36 @@ pub fn merge_logging(
 
 /// `[auth]` table of a CLI config file: the credentials inbound clients must present. At most
 /// one of the three password keys may be set.
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileAuthConfig {
     pub username: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     /// Name of the environment variable that holds the password.
     pub password_env: Option<String>,
     /// File that holds the password (one trailing newline is trimmed).
     pub password_file: Option<PathBuf>,
 }
 
-impl fmt::Debug for FileAuthConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileAuthConfig")
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("password_env", &self.password_env)
-            .field("password_file", &self.password_file)
-            .finish()
-    }
-}
-
 /// Inbound authentication values from the command line or environment, before the file is
 /// merged.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AuthCliValues {
     pub username: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     pub password_file: Option<PathBuf>,
-}
-
-impl fmt::Debug for AuthCliValues {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthCliValues")
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("password_file", &self.password_file)
-            .finish()
-    }
 }
 
 /// Merged inbound authentication settings: either nothing is set (no authentication), or a
 /// username and exactly one password source are.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AuthSettings {
     pub username: Option<String>,
-    pub password: Option<Zeroizing<String>>,
+    pub password: Option<Secret>,
     pub password_env: Option<String>,
     pub password_file: Option<PathBuf>,
-}
-
-impl fmt::Debug for AuthSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthSettings")
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("password_env", &self.password_env)
-            .field("password_file", &self.password_file)
-            .finish()
-    }
 }
 
 /// Inbound authentication settings that cannot be used. The message never contains the
@@ -369,7 +274,7 @@ pub fn merge_auth(
     };
     let settings = AuthSettings {
         username: cli.username.or(file.username),
-        password: password.map(Zeroizing::new),
+        password,
         password_env,
         password_file,
     };
@@ -403,21 +308,23 @@ impl AuthSettings {
             return Ok(None);
         };
         let password = if let Some(password) = &self.password {
-            password.to_string()
+            password.clone()
         } else if let Some(var) = &self.password_env {
             // `VarError` quotes a value that is not Unicode, so it is not passed on.
-            std::env::var(var).map_err(|e| {
-                let why = match e {
-                    std::env::VarError::NotPresent => "is not set",
-                    std::env::VarError::NotUnicode(_) => "is not valid Unicode",
-                };
-                AuthConfigError::Unreadable(format!("environment variable {var} {why}"))
-            })?
+            std::env::var(var)
+                .map_err(|e| {
+                    let why = match e {
+                        std::env::VarError::NotPresent => "is not set",
+                        std::env::VarError::NotUnicode(_) => "is not valid Unicode",
+                    };
+                    AuthConfigError::Unreadable(format!("environment variable {var} {why}"))
+                })?
+                .into()
         } else if let Some(path) = &self.password_file {
             let text = read_text_file(path, MAX_SECRET_FILE_SIZE).map_err(|e| {
                 AuthConfigError::Unreadable(format!("password file {}: {e}", path.display()))
             })?;
-            trim_newline(&text).to_string()
+            trim_newline(&text).into()
         } else {
             return Err(AuthConfigError::MissingPassword);
         };
@@ -617,7 +524,10 @@ socks_log = "/var/log/rc/socks.log"
         assert_eq!(s.ca_cert, Some(PathBuf::from("/etc/rc/ca.pem")));
         assert_eq!(s.ca_key, Some(PathBuf::from("/etc/rc/ca.key")));
         assert_eq!(s.ca_p12, Some(PathBuf::from("/etc/rc/ca.p12")));
-        assert_eq!(s.ca_passphrase.as_deref(), Some("file-secret"));
+        assert_eq!(
+            s.ca_passphrase.as_ref().map(Secret::expose),
+            Some("file-secret")
+        );
         assert_eq!(
             s.ca_passphrase_file,
             Some(PathBuf::from("/run/secrets/pass"))
@@ -647,7 +557,10 @@ socks_log = "/var/log/rc/socks.log"
         assert_eq!(s.ca_cert, Some(PathBuf::from("/cli/ca.pem")));
         assert_eq!(s.ca_key, Some(PathBuf::from("/cli/ca.key")));
         assert_eq!(s.ca_p12, Some(PathBuf::from("/cli/ca.p12")));
-        assert_eq!(s.ca_passphrase.as_deref(), Some("cli-secret"));
+        assert_eq!(
+            s.ca_passphrase.as_ref().map(Secret::expose),
+            Some("cli-secret")
+        );
         assert_eq!(s.ca_passphrase_file, Some(PathBuf::from("/cli/pass")));
         assert_eq!(s.cert_ttl, Duration::from_secs(90));
         assert_eq!(s.cert_cache_max_entries, 7);

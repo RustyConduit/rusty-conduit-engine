@@ -95,7 +95,7 @@ fn render_profile(out: &mut String, p: &ImportedProfile) {
         let _ = writeln!(out, "username = {}", toml_string(u));
     }
     if let Some(pw) = password {
-        let _ = writeln!(out, "password = {}", toml_string(pw));
+        let _ = writeln!(out, "password = {}", toml_string(pw.expose()));
     }
     if let Some(env) = password_env {
         let _ = writeln!(out, "password_env = {}", toml_string(env));
@@ -355,7 +355,10 @@ mod tests {
         crate::router::Router::from_input(&input).unwrap();
         assert_eq!(input.routing.rules.len(), 2);
         assert_eq!(
-            input.profiles["work_proxy"].password.as_deref(),
+            input.profiles["work_proxy"]
+                .password
+                .as_ref()
+                .map(|p| p.expose()),
             Some("pa\"ss")
         );
         assert_eq!(

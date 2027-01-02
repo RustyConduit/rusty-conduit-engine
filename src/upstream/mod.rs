@@ -44,6 +44,7 @@ use crate::logging::{log_debug, Logger};
 use crate::net::{KeepaliveSettings, PrefixedStream, SelfLoopGuard};
 use crate::router::ResolvedTarget;
 use crate::routing::{ProfileConfig, ProfileType, RoutingError, RoutingInput};
+use crate::secret::Secret;
 
 pub use block::BlockDialer;
 pub use direct::DirectDialer;
@@ -483,10 +484,10 @@ pub fn dialer_for_profile(
             }),
         }
     };
-    let credentials = || -> Result<Option<(String, String)>, UpstreamError> {
+    let credentials = || -> Result<Option<(String, Secret)>, UpstreamError> {
         let password = profile.resolve_password(name)?;
         Ok(match (&profile.username, password) {
-            (Some(u), p) => Some((u.clone(), p.unwrap_or_default())),
+            (Some(u), p) => Some((u.clone(), p.unwrap_or_else(|| "".into()))),
             (None, Some(p)) => Some((String::new(), p)),
             (None, None) => None,
         })

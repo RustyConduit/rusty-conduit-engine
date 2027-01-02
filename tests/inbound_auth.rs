@@ -248,7 +248,7 @@ async fn upstream_proxy_gets_its_own_credentials_not_the_clients() {
     input.routing.default = rusty_conduit_engine::routing::OneOrMany::One("up".into());
     for upstream_password in [None, Some("upstream-pw".to_string())] {
         profile.username = upstream_password.as_ref().map(|_| "up-user".into());
-        profile.password = upstream_password.clone();
+        profile.password = upstream_password.clone().map(Into::into);
         input.profiles.insert("up".into(), profile.clone());
         let proxy = Proxy::start(true, None, input.clone()).await;
         let mut client = proxy.connect().await;

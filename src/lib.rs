@@ -31,6 +31,7 @@ pub mod net;
 pub mod reverse;
 pub mod router;
 pub mod routing;
+pub mod secret;
 pub mod server;
 pub mod socks;
 pub mod upstream;

@@ -232,7 +232,7 @@ fn values_parse_from_flags_and_debug_redacts_secrets() {
     assert!(cli.connection.block_private);
     assert_eq!(cli.mitm_log.mitm_insecure, Some(true));
     assert_eq!(cli.auth.auth_user.as_deref(), Some("alice"));
-    assert_eq!(cli.auth.auth_password.as_deref(), Some("hunter2"));
+    assert_eq!(cli.auth.auth_password, Some("hunter2".into()));
     assert_eq!(cli.auth.auth_password_file, Some("pw.txt".into()));
     let debug = format!("{cli:?}");
     assert!(!debug.contains("hunter2"), "{debug}");

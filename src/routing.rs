@@ -36,6 +36,7 @@ use crate::filter::AccessDenied;
 use crate::filter::HostFilter;
 use crate::net::{KeepaliveSettings, SelfLoopGuard};
 use crate::router::{RouteDecision, RouteRequest, Router, RouterError};
+use crate::secret::Secret;
 use crate::upstream::{
     DialerOptions, HttpConnectDialer, ProfileRegistry, TlsOptions, UpstreamError,
 };
@@ -331,7 +332,7 @@ impl fmt::Display for ProfileType {
 ///
 /// Serializing writes `password` as stored; callers that persist a config
 /// must not keep secrets inline.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     #[serde(rename = "type")]
@@ -343,7 +344,7 @@ pub struct ProfileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_env: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -363,25 +364,6 @@ pub struct ProfileConfig {
     /// `composite` only: profile used for everything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_proxy: Option<String>,
-}
-
-impl fmt::Debug for ProfileConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProfileConfig")
-            .field("kind", &self.kind)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("password_env", &self.password_env)
-            .field("password_file", &self.password_file)
-            .field("bypass", &self.bypass)
-            .field("tls_insecure_skip_verify", &self.tls_insecure_skip_verify)
-            .field("http_proxy", &self.http_proxy)
-            .field("https_proxy", &self.https_proxy)
-            .field("fallback_proxy", &self.fallback_proxy)
-            .finish()
-    }
 }
 
 impl ProfileConfig {
@@ -433,7 +415,7 @@ impl ProfileConfig {
 
     /// Resolve the password from whichever single source is configured (file contents have
     /// a trailing `\n` / `\r\n` trimmed). Errors never include the secret itself.
-    pub fn resolve_password(&self, name: &str) -> Result<Option<String>, RoutingError> {
+    pub fn resolve_password(&self, name: &str) -> Result<Option<Secret>, RoutingError> {
         let err = |message: String| RoutingError::ResolvePassword {
             profile: name.to_string(),
             message,
@@ -448,13 +430,13 @@ impl ProfileConfig {
         }
         if let Some(var) = &self.password_env {
             return std::env::var(var)
-                .map(Some)
+                .map(|p| Some(p.into()))
                 .map_err(|e| err(format!("environment variable {var}: {e}")));
         }
         if let Some(path) = &self.password_file {
             let text = read_text_file(path, MAX_SECRET_FILE_SIZE)
                 .map_err(|e| err(format!("password file {}: {e}", path.display())))?;
-            return Ok(Some(trim_newline(&text).to_string()));
+            return Ok(Some(trim_newline(&text).into()));
         }
         Ok(None)
     }
@@ -1359,7 +1341,7 @@ fn forward_proxy_for_profile(
     };
     let password = profile.resolve_password(name)?;
     let credentials = match (&profile.username, password) {
-        (Some(u), p) => Some((u.clone(), p.unwrap_or_default())),
+        (Some(u), p) => Some((u.clone(), p.unwrap_or_else(|| "".into()))),
         (None, Some(p)) => Some((String::new(), p)),
         (None, None) => None,
     };
@@ -1470,10 +1452,13 @@ mod tests {
         };
 
         fs::write(&path, "s3cret\n").unwrap();
-        assert_eq!(resolve(&path).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            resolve(&path).unwrap().as_ref().map(Secret::expose),
+            Some("s3cret")
+        );
         let max = usize::try_from(MAX_SECRET_FILE_SIZE).unwrap();
         fs::write(&path, "x".repeat(max)).unwrap();
-        assert_eq!(resolve(&path).unwrap().unwrap().len(), max);
+        assert_eq!(resolve(&path).unwrap().unwrap().expose().len(), max);
 
         fs::write(&path, "x".repeat(max + 1)).unwrap();
         let err = resolve(&path).unwrap_err().to_string();
@@ -1876,6 +1861,14 @@ inherit = true
         let encoded = toml::to_string(&parsed).unwrap();
         let reparsed: File = toml::from_str(&encoded).unwrap();
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn profile_password_stays_a_plain_string() {
+        let text = "type = \"https\"\nhost = \"proxy.example\"\nport = 8443\n\
+                    username = \"alice\"\npassword = 'p\"a\\ss'\n";
+        let profile: ProfileConfig = toml::from_str(text).unwrap();
+        assert_eq!(toml::to_string(&profile).unwrap(), text);
     }
 
     #[test]

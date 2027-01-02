@@ -25,6 +25,7 @@ use super::{
     UpstreamStream,
 };
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
+use crate::secret::Secret;
 
 /// Largest `CONNECT` response header block accepted from a proxy.
 pub(crate) const MAX_RESPONSE_HEADER: usize = 16 * 1024;
@@ -171,13 +172,12 @@ impl HttpConnectDialer {
     }
 
     /// Send `Proxy-Authorization: Basic base64(user:pass)` (`None` disables).
-    pub fn with_credentials(mut self, credentials: Option<(String, String)>) -> Self {
-        self.authorization = credentials.map(|credentials| {
-            let credentials = Zeroizing::new(credentials);
-            let (user, pass) = &*credentials;
+    pub fn with_credentials(mut self, credentials: Option<(String, Secret)>) -> Self {
+        self.authorization = credentials.map(|(user, pass)| {
+            let (user, pass) = (Zeroizing::new(user), pass.expose());
             // Allocated once each: a buffer that grows leaves unwiped copies behind.
             let mut plain = Zeroizing::new(String::with_capacity(user.len() + pass.len() + 1));
-            plain.push_str(user);
+            plain.push_str(&user);
             plain.push(':');
             plain.push_str(pass);
             let scheme = "Basic ";
