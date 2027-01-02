@@ -30,7 +30,7 @@ const SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("mitm-cert-cache-max-entries", Some("N"), "Maximum cached MITM leaf certificates; expired then oldest entries are evicted, 0 = unlimited [default: 10240]"),
     ("mitm-insecure-host", Some("RULE"), "Accept invalid/self-signed upstream TLS certificates under MITM for matching destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated"),
     ("mitm-bypass-host", Some("RULE"), "Exclude matching destinations (IP, CIDR, FQDN, or *.domain) from MITM interception: they get an opaque CONNECT tunnel instead; repeatable or comma-separated"),
-    ("mitm-insecure", None, "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets"),
+    ("mitm-insecure", Some("BOOL"), "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets (`=false` overrides a config file that turns it on)"),
     ("socks-block-web", None, "Reject HTTP/HTTPS traffic over SOCKS4/4a/5 (works with or without MITM)"),
     ("error-page", Some("PATH"), "HTML template file for proxy-generated HTTP error pages (placeholders: {{status}}, {{reason}}, {{message}}, {{target}}) [default: built-in page]"),
     ("log-level", Some("LEVEL"), "Log level: QUIET, FATAL, ERROR, INFO, DEBUG, VERBOSE (case-insensitive) [default: INFO]"),
@@ -65,7 +65,7 @@ const SSH_SHARED_FLAGS: &[(&str, Option<&str>, &str)] = &[
     ("mitm-cert-cache-max-entries", Some("N"), "Maximum cached MITM leaf certificates; expired then oldest entries are evicted, 0 = unlimited [default: 10240]"),
     ("mitm-insecure-host", Some("RULE"), "Accept invalid/self-signed upstream TLS certificates under MITM for matching destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated"),
     ("mitm-bypass-host", Some("RULE"), "Exclude matching destinations (IP, CIDR, FQDN, or *.domain) from MITM interception: they get an opaque CONNECT tunnel instead; repeatable or comma-separated"),
-    ("mitm-insecure", None, "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets"),
+    ("mitm-insecure", Some("BOOL"), "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets (`=false` overrides a config file that turns it on)"),
     ("socks-block-web", None, "Reject HTTP/HTTPS traffic over SOCKS4/4a/5 (works with or without MITM)"),
     ("error-page", Some("PATH"), "HTML template file for proxy-generated HTTP error pages (placeholders: {{status}}, {{reason}}, {{message}}, {{target}}) [default: built-in page]"),
     ("log-level", Some("LEVEL"), "Log level: QUIET, FATAL, ERROR, INFO, DEBUG, VERBOSE (case-insensitive) [default: INFO]"),
@@ -230,7 +230,7 @@ fn values_parse_from_flags_and_debug_redacts_secrets() {
         ["lists/a.txt", "b.txt", "c.txt"].map(std::path::PathBuf::from)
     );
     assert!(cli.connection.block_private);
-    assert!(cli.mitm_log.mitm_insecure);
+    assert_eq!(cli.mitm_log.mitm_insecure, Some(true));
     assert_eq!(cli.auth.auth_user.as_deref(), Some("alice"));
     assert_eq!(cli.auth.auth_password.as_deref(), Some("hunter2"));
     assert_eq!(cli.auth.auth_password_file, Some("pw.txt".into()));
@@ -238,6 +238,21 @@ fn values_parse_from_flags_and_debug_redacts_secrets() {
     assert!(!debug.contains("hunter2"), "{debug}");
     assert!(!debug.contains("s3cret"), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
+}
+
+#[test]
+fn mitm_insecure_is_unset_on_or_explicitly_off() {
+    use clap::Parser;
+    let parse = |args: &[&str]| {
+        plain::Cli::try_parse_from([&["x"], args].concat()).map(|c| c.mitm_log.mitm_insecure)
+    };
+    assert_eq!(parse(&[]).unwrap(), None);
+    assert_eq!(parse(&["--mitm-insecure"]).unwrap(), Some(true));
+    assert_eq!(parse(&["--mitm-insecure=true"]).unwrap(), Some(true));
+    assert_eq!(parse(&["--mitm-insecure=false"]).unwrap(), Some(false));
+    assert!(parse(&["--mitm-insecure=maybe"]).is_err());
+    // A value needs `=`, so the flag never swallows the next argument.
+    assert!(parse(&["--mitm-insecure", "false"]).is_err());
 }
 
 #[test]

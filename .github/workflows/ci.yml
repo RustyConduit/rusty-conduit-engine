@@ -37,6 +37,27 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: python3 scripts/check-pure-rust-crypto.py
 
+  audit:
+    name: Known Vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install cargo-audit
+        env:
+          VERSION: "0.23.0"
+          SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+        run: |
+          set -euo pipefail
+          NAME="cargo-audit-x86_64-unknown-linux-gnu-v${VERSION}"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${RUNNER_TEMP}/cargo-audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${VERSION}/${NAME}.tgz"
+          echo "${SHA256}  ${RUNNER_TEMP}/cargo-audit.tgz" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/cargo-audit.tgz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${NAME}" >> "${GITHUB_PATH}"
+      # Fails on a known vulnerability in Cargo.lock; unmaintained crates only warn. Accepted
+      # advisories are listed, each with its reason, in the repository's .cargo/audit.toml.
+      - run: cargo-audit audit
+
   test:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
