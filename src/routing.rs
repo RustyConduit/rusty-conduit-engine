@@ -483,9 +483,7 @@ impl ProfileConfig {
             return Ok(Some(p.clone()));
         }
         if let Some(var) = &self.password_env {
-            return std::env::var(var)
-                .map(|p| Some(p.into()))
-                .map_err(|e| err(format!("environment variable {var}: {e}")));
+            return read_secret_env(var).map(Some).map_err(err);
         }
         if let Some(path) = &self.password_file {
             let text = read_text_file(path, MAX_SECRET_FILE_SIZE)
@@ -717,6 +715,18 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
         v4 => v4,
     }
+}
+
+/// The secret in the environment variable `var`. The error says what is wrong, never the value:
+/// `VarError` quotes a value that is not Unicode, so it is not passed on.
+pub(crate) fn read_secret_env(var: &str) -> Result<Secret, String> {
+    std::env::var(var).map(Secret::from).map_err(|e| {
+        let why = match e {
+            std::env::VarError::NotPresent => "is not set",
+            std::env::VarError::NotUnicode(_) => "is not valid Unicode",
+        };
+        format!("environment variable {var} {why}")
+    })
 }
 
 /// Whether an upstream `host` (IP literal or `localhost`) reaches a listener bound on `bind`.
@@ -1925,6 +1935,23 @@ inherit = true
         let encoded = toml::to_string(&parsed).unwrap();
         let reparsed: File = toml::from_str(&encoded).unwrap();
         assert_eq!(parsed, reparsed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn password_env_errors_never_show_the_value() {
+        use std::os::unix::ffi::OsStrExt;
+        const VAR: &str = "RUSTY_CONDUIT_ENGINE_TEST_BAD_PASSWORD";
+        std::env::set_var(VAR, std::ffi::OsStr::from_bytes(b"canary\xff"));
+        let mut profile = ProfileConfig::of_kind(ProfileType::Http);
+        profile.password_env = Some(VAR.to_string());
+        let err = profile.resolve_password("corp").unwrap_err().to_string();
+        std::env::remove_var(VAR);
+        assert!(!err.contains("canary"), "{err}");
+        assert!(
+            err.contains(VAR) && err.contains("not valid Unicode"),
+            "{err}"
+        );
     }
 
     #[test]

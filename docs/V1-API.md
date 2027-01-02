@@ -1,7 +1,7 @@
 # v1.0.0 API cleanup (design)
 
 Status: **implemented in `v1.0.0-rc.1`** (approved 2027-01-02). `v1.0.0` follows once the apps have
-run on it for a while. Ledger entries: M-53 to M-56 in `DIVERGENCE-LEDGER.md`.
+run on it for a while. Ledger entries: M-53 to M-57 in `DIVERGENCE-LEDGER.md`.
 
 Version 1.0 promises that code built against the engine keeps compiling until v2.0. Today the
 public API cannot keep that promise: almost any addition breaks it. v0.11.0 was a breaking

@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::auth::{InboundAuth, InboundAuthError};
 use crate::logging::{LogFormat, LogLevel};
 use crate::mitm::{DEFAULT_MITM_CERT_CACHE_MAX, DEFAULT_MITM_CERT_TTL};
-use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
+use crate::routing::{read_secret_env, read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
 use crate::secret::Secret;
 
 /// Notice emitted when a file still uses the deprecated `mitm.cert_cache_max` key.
@@ -316,16 +316,7 @@ impl AuthSettings {
         let password = if let Some(password) = &self.password {
             password.clone()
         } else if let Some(var) = &self.password_env {
-            // `VarError` quotes a value that is not Unicode, so it is not passed on.
-            std::env::var(var)
-                .map_err(|e| {
-                    let why = match e {
-                        std::env::VarError::NotPresent => "is not set",
-                        std::env::VarError::NotUnicode(_) => "is not valid Unicode",
-                    };
-                    AuthConfigError::Unreadable(format!("environment variable {var} {why}"))
-                })?
-                .into()
+            read_secret_env(var).map_err(AuthConfigError::Unreadable)?
         } else if let Some(path) = &self.password_file {
             let text = read_text_file(path, MAX_SECRET_FILE_SIZE).map_err(|e| {
                 AuthConfigError::Unreadable(format!("password file {}: {e}", path.display()))
