@@ -80,6 +80,7 @@ Public types are `#[non_exhaustive]`: build them with their constructor or `Defa
 | **[Architecture & Modules](docs/ARCHITECTURE.md)** | Module layout, Cargo feature flags (`routing`, `cli-support`, `import`, `test-support`), `RouteResolver`, external dialers, blocklist memory model, and pure-Rust crypto policy |
 | **[Development Guide](docs/DEVELOPMENT.md)** | CI verification commands, pure-Rust crypto check, routing & blocklist benchmarks, and release tag workflow |
 | **[Divergence Ledger](docs/DIVERGENCE-LEDGER.md)** | Every engine behavior change and consumer divergence, with rationale |
+| **[Migrating to v1.0](docs/MIGRATING-TO-1.0.md)** | What to change in code written for v0.11.0 |
 | **[v1.0 API Design](docs/V1-API.md)** | What changed for v1.0, why, and which public types can never grow |
 | **[Host Overrides Proposal](docs/HOST-OVERRIDES.md)** | Design notes for proposed host-override support |
 | **[TODO](docs/TODO.md)** | Open items and follow-ups |
