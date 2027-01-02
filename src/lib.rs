@@ -8,13 +8,17 @@
 //! Modules: the routing/profile model and compiled snapshots ([`routing`]), rule matching
 //! ([`router`]), upstream dialers ([`upstream`]), the HTTP/HTTPS ([`http`]) and
 //! SOCKS4/4a/5 ([`socks`]) protocol engines, HTTPS MITM ([`mitm`]), listeners and
-//! multiplexing ([`server`], [`mux`]), optional inbound authentication ([`auth`]), destination filtering ([`filter`]), subscribed
-//! blocklists ([`blocklist`]), socket helpers ([`net`]), and logging ([`logging`]).
+//! protocol multiplexing ([`server`]), optional inbound authentication ([`auth`]), destination
+//! filtering ([`filter`]), subscribed blocklists ([`blocklist`]), socket helpers ([`net`]), and
+//! logging ([`logging`]).
 //! Configuration-file loading stays in the CLIs.
 //!
 //! The default-on `routing` cargo feature provides regex-based rule matching. Without it, every
 //! module still builds, and rules that use regex-based conditions fail to compile with an error
 //! that names the feature.
+
+// A type that a public item exposes must have a public path.
+#![warn(unnameable_types)]
 
 pub mod auth;
 pub mod blocklist;
@@ -22,7 +26,7 @@ pub mod filter;
 pub mod http;
 pub mod logging;
 pub mod mitm;
-pub mod mux;
+pub(crate) mod mux;
 pub mod net;
 pub mod reverse;
 pub mod router;

@@ -1,6 +1,6 @@
 //! HTTPS MITM support: CA loading ([`ca`]), per-host leaf signing ([`signer`]), and the
 //! TTL-bounded leaf certificate cache ([`cache`]) — the only cache in the engine. The
-//! interception itself lives in [`crate::http::mitm_tunnel`].
+//! interception itself lives with the HTTP engine ([`crate::http`]).
 
 pub mod ca;
 pub mod cache;

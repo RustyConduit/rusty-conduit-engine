@@ -65,6 +65,7 @@ pub struct Request {
     pub target: SocksTarget,
 }
 
+#[cfg(test)]
 /// Read the method-selection greeting; returns `true` if No-Auth was offered.
 pub async fn read_greeting<R: AsyncRead + Unpin>(r: &mut R) -> Result<bool, RequestError> {
     Ok(read_methods(r).await?.contains(&METHOD_NO_AUTH))

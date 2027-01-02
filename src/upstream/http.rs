@@ -27,7 +27,7 @@ use super::{
 use crate::net::{connect_upstream_filtered, KeepaliveSettings};
 
 /// Largest `CONNECT` response header block accepted from a proxy.
-pub const MAX_RESPONSE_HEADER: usize = 16 * 1024;
+pub(crate) const MAX_RESPONSE_HEADER: usize = 16 * 1024;
 
 /// TLS settings for an `https` proxy.
 #[derive(Debug, Clone, Default)]
@@ -40,7 +40,7 @@ pub struct TlsOptions {
 }
 
 /// Build the rustls client configuration for an `https` proxy.
-pub fn client_config(opts: &TlsOptions) -> Result<ClientConfig, rustls::Error> {
+pub(crate) fn client_config(opts: &TlsOptions) -> Result<ClientConfig, rustls::Error> {
     // `ring` is kept on purpose (pure-Rust crypto, no aws-lc); rustls deprecates it only for lacking post-quantum key exchange.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -139,9 +139,6 @@ impl fmt::Debug for HttpConnectDialer {
             .finish()
     }
 }
-
-/// Alias: the `https` dialer is an [`HttpConnectDialer`] with a TLS layer.
-pub type HttpsConnectDialer = HttpConnectDialer;
 
 impl HttpConnectDialer {
     /// A plain-TCP `http` proxy dialer.

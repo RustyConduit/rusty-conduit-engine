@@ -3,18 +3,19 @@
 //! `convert` maps a `.bak` backup onto routing profiles and rules; `render_toml` writes
 //! them as a commented TOML configuration.
 
-pub mod airswitch;
+pub(crate) mod airswitch;
 
 use std::fmt::Write as _;
 
 pub use airswitch::{
-    convert, slugify, ImportError, ImportOptions, Imported, ImportedProfile, ImportedRule,
+    convert, parse_options, slugify, ImportError, ImportOptions, Imported, ImportedProfile,
+    ImportedRule,
 };
 
 use crate::routing::{OneOrMany, PortSpec, ProfileConfig, RuleConfig};
 
 /// Quote `s` as a TOML basic string.
-pub fn toml_string(s: &str) -> String {
+pub(crate) fn toml_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -35,7 +36,7 @@ pub fn toml_string(s: &str) -> String {
 }
 
 /// A TOML key: bare when it only uses `A-Za-z0-9_-`, quoted otherwise.
-pub fn toml_key(k: &str) -> String {
+pub(crate) fn toml_key(k: &str) -> String {
     if !k.is_empty()
         && k.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')

@@ -255,8 +255,13 @@ impl CaMaterial {
         Ok(self)
     }
 
+    /// The private key as PKCS#8 DER, for storing the CA. The copy is wiped when dropped.
+    pub fn key_pkcs8_der(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.key.secret_pkcs8_der().to_vec())
+    }
+
     /// The signing key as an `rcgen` key pair.
-    pub fn key_pair(&self) -> Result<KeyPair, CaError> {
+    pub(crate) fn key_pair(&self) -> Result<KeyPair, CaError> {
         KeyPair::try_from(&*self.key).map_err(|e| CaError::Key(e.to_string()))
     }
 
@@ -1055,6 +1060,17 @@ mod tests {
             CaMaterial::from_pkcs12(b"\x30\x03\x02\x01\x03", None),
             Err(CaError::Pkcs12(_))
         ));
+    }
+
+    #[test]
+    fn exported_key_loads_again_as_the_same_key() {
+        for (cert, key) in [(FX_EC_CERT, FX_EC_SEC1), (FX_RSA_CERT, FX_RSA_PKCS1)] {
+            let m = CaMaterial::from_pem_bytes(cert.as_bytes(), key.as_bytes(), None).unwrap();
+            let key_pem = pem("PRIVATE KEY", &m.key_pkcs8_der());
+            let again =
+                CaMaterial::from_pem_bytes(cert.as_bytes(), key_pem.as_bytes(), None).unwrap();
+            assert_eq!(again.key_pkcs8_der(), m.key_pkcs8_der());
+        }
     }
 
     #[test]

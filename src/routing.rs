@@ -684,7 +684,7 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 }
 
 /// Whether an upstream `host` (IP literal or `localhost`) reaches a listener bound on `bind`.
-pub fn host_targets_listener(host: &str, bind: IpAddr) -> bool {
+pub(crate) fn host_targets_listener(host: &str, bind: IpAddr) -> bool {
     let host = host.trim().trim_end_matches('.');
     let host = host
         .strip_prefix('[')
@@ -1024,7 +1024,7 @@ pub trait RouteResolver: Send + Sync + fmt::Debug {
 /// [`crate::router::SystemResolver`]), and the result is handed to
 /// [`RouteResolver::resolve_with_ips`]. Otherwise, or when the resolver does not support
 /// pre-resolved addresses, this is [`RouteResolver::resolve`]. Results are never cached.
-pub async fn resolve_route_async(
+pub(crate) async fn resolve_route_async(
     resolver: &dyn RouteResolver,
     req: &RouteRequest<'_>,
     dns_timeout: Duration,

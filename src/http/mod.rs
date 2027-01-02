@@ -3,15 +3,15 @@
 //! Every accepted HTTP connection is served by `hyper` 1.x (`http1` server, upgrades
 //! enabled). Each request is routed and dispatched by method:
 //!
-//! * `CONNECT host:port` → [`tunnel`]: routed with `scheme = "https"` (no URL), dialed
+//! * `CONNECT host:port` → routed with `scheme = "https"` (no URL), dialed
 //!   through the decision's failover chain, then relayed as an opaque TCP tunnel.
-//! * anything else → [`forward`]: routed with `scheme = "http"` and the full URL, then
+//! * anything else → routed with `scheme = "http"` and the full URL, then
 //!   forwarded in absolute-form to an `http` / `https` upstream proxy, or in origin-form over
 //!   an [`UpstreamDialer`](crate::upstream::UpstreamDialer) tunnel (`direct`, `socks5`,
 //!   `socks4a`).
 //!
 //! When MITM is enabled ([`HttpProxy::with_mitm`]), every valid `CONNECT` is answered with
-//! `200` and handed to [`mitm_tunnel::MitmInterceptor`] instead of the opaque tunnel: TLS is
+//! `200` and handed to the MITM interceptor instead of the opaque tunnel: TLS is
 //! terminated with a leaf signed by the user-supplied CA and upstream TLS runs over the
 //! routed [`UpstreamStream`](crate::upstream::UpstreamStream).
 //!
@@ -36,12 +36,13 @@
 //!
 //! [`Router`]: crate::router::Router
 
-pub mod error_page;
-pub mod forward;
-pub mod mitm_tunnel;
-pub mod tunnel;
+pub(crate) mod error_page;
+pub(crate) mod forward;
+pub(crate) mod mitm_tunnel;
+pub(crate) mod tunnel;
 
 pub use error_page::ErrorPageTemplate;
+pub use mitm_tunnel::{client_config_with_roots, MitmInterceptor};
 
 use std::convert::Infallible;
 use std::fmt;
@@ -65,6 +66,7 @@ use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use self::mitm_tunnel::MitmConnect;
 use crate::auth::{InboundAuth, PROXY_AUTHENTICATE_BASIC};
 use crate::logging::{log_debug, strip_userinfo, AccessLogger, HttpAccessRecord, Logger};
 use crate::router::{RouteDecision, RouteRequest};
@@ -73,17 +75,16 @@ use crate::routing::{
 };
 use crate::server::{Connection, RoutingState, SharedRouting};
 use crate::upstream::{is_non_canonical_ipv4, DialError};
-use mitm_tunnel::{MitmConnect, MitmInterceptor};
 
 /// Boxed error type used by proxied bodies.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Response body type produced by the proxy (streamed, never buffered in full).
-pub type ProxyBody = BoxBody<Bytes, BoxError>;
+pub(crate) type ProxyBody = BoxBody<Bytes, BoxError>;
 
 /// A validated `CONNECT` target (`host:port`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectTarget {
+pub(crate) struct ConnectTarget {
     /// Hostname or IP literal (IPv6 without brackets).
     pub host: String,
     pub port: u16,
@@ -129,7 +130,7 @@ impl fmt::Display for ConnectTarget {
 
 /// Default bound on how long an HTTP/1.1 client may take to send a complete request
 /// header block before the connection is closed (slowloris protection).
-pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The HTTP/HTTPS proxy engine. Cheap to clone.
 #[derive(Clone)]
@@ -181,7 +182,7 @@ impl HttpProxy {
     }
 
     /// Bound how long a client may take to send a complete HTTP/1.1 request header block
-    /// (default [`DEFAULT_HEADER_READ_TIMEOUT`]; `None` disables the bound). A client that
+    /// (default 30 seconds; `None` disables the bound). A client that
     /// exceeds it is disconnected, releasing its connection permit.
     pub fn with_header_read_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.header_read_timeout = timeout;
@@ -201,7 +202,7 @@ impl HttpProxy {
     }
 
     /// Render every proxy-generated error (forward, `CONNECT`, and decrypted MITM requests)
-    /// with `template`. An interceptor's own [`MitmInterceptor::with_error_page`] wins for
+    /// with `template`. A template set on the MITM interceptor wins for
     /// its decrypted requests. Upstream responses are never rewritten.
     pub fn with_error_page(mut self, template: ErrorPageTemplate) -> Self {
         self.error_page = template;
@@ -470,7 +471,7 @@ impl RequestCtx {
 ///
 /// The guard travels with the streamed response body, so the record is written once the
 /// body has been fully delivered (or abandoned by the client).
-pub struct AccessGuard {
+pub(crate) struct AccessGuard {
     access: AccessLogger,
     tasks: TaskTracker,
     record: Option<HttpAccessRecord>,
@@ -569,7 +570,7 @@ impl Drop for AccessGuard {
 
 /// Streams an inner body unchanged while counting data bytes; optionally owns an
 /// [`AccessGuard`] so the access record is emitted when the body finishes.
-pub struct CountingBody<B> {
+pub(crate) struct CountingBody<B> {
     inner: B,
     counter: Arc<AtomicU64>,
     _guard: Option<AccessGuard>,
@@ -619,19 +620,13 @@ where
 }
 
 /// `200 Connection Established` with an empty body.
-pub fn connect_established() -> Response<ProxyBody> {
+pub(crate) fn connect_established() -> Response<ProxyBody> {
     let mut resp = Response::new(empty_body());
     resp.extensions_mut()
         .insert(hyper::ext::ReasonPhrase::from_static(
             b"Connection Established",
         ));
     resp
-}
-
-/// An error response generated by the proxy itself, rendered with the built-in
-/// [`ErrorPageTemplate`] and no target.
-pub fn error_response(status: StatusCode, msg: &str) -> Response<ProxyBody> {
-    ErrorPageTemplate::builtin().response(status, msg, None)
 }
 
 fn empty_body() -> ProxyBody {
@@ -646,7 +641,7 @@ pub(crate) fn dial_error_status(e: &std::io::Error) -> StatusCode {
 
 /// HTTP status for a typed [`DialError`]: `403` for `Blocked` / `Filtered`, `504` for
 /// `Timeout`, `502` for everything else (including `AuthRejected` by an upstream proxy).
-pub fn dial_error_to_status(e: &DialError) -> StatusCode {
+pub(crate) fn dial_error_to_status(e: &DialError) -> StatusCode {
     match e {
         DialError::Blocked { .. } | DialError::Filtered { .. } => StatusCode::FORBIDDEN,
         DialError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,

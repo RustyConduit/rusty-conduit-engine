@@ -8,9 +8,11 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+#[cfg(test)]
+use crate::routing::RoutingInput;
 use crate::routing::{
-    host_targets_listener, Inbound, ProfileConfig, ProfileType, RoutingConfig, RoutingInput,
-    RoutingTableConfig, RuleConfig, Target, PROFILE_BLOCK, PROFILE_DIRECT,
+    host_targets_listener, Inbound, ProfileConfig, ProfileType, RoutingConfig, RoutingTableConfig,
+    RuleConfig, Target, PROFILE_BLOCK, PROFILE_DIRECT,
 };
 
 use super::condition::{BypassList, ConditionError, RuleMatcher};
@@ -275,6 +277,7 @@ pub fn url_rule_notices(routing: &RoutingConfig, mitm_enabled: bool) -> Vec<Stri
     out
 }
 
+#[cfg(test)]
 /// Full routing validation of a routing input against its own listeners.
 ///
 /// Returns the `INFO` notices to log on success.
@@ -282,6 +285,7 @@ pub fn validate_config(cfg: &RoutingInput) -> Result<Vec<String>, RouterError> {
     validate_with_listeners(cfg, &cfg.listeners)
 }
 
+#[cfg(test)]
 /// Full routing validation against explicit active `listeners` (used by hot-reload, where
 /// the running listeners — not the candidate file's — are what must not be looped back to).
 pub fn validate_with_listeners(

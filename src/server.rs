@@ -5,7 +5,7 @@
 //!   connection to [`ProtocolHandlers::http`]; the SOCKS listener sniffs the version byte and
 //!   dispatches to [`ProtocolHandlers::socks4`] or [`ProtocolHandlers::socks5`].
 //! * `http_port == socks_port > 0`: one listener; every connection is classified by
-//!   [`crate::mux::sniff_protocol`] and dispatched accordingly.
+//!   its first bytes and dispatched accordingly.
 //! * A port of `0` in [`ServerOptions`] disables that listener.
 //!
 //! Shutdown cancels a shared [`CancellationToken`]: accept loops stop immediately, every
@@ -44,7 +44,7 @@ use crate::socks::web_guard::WebGuard;
 use crate::socks::SocksProxy;
 
 /// Default bound on how long in-flight connections may drain after shutdown starts.
-pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Pause after a failed `accept()` (e.g. file-descriptor exhaustion) to avoid a hot loop.
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
@@ -52,7 +52,7 @@ const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 /// Listen backlog requested for every listener. The kernel caps it at its own limit
 /// (`net.core.somaxconn` on Linux, `kern.ipc.somaxconn` on macOS); `TcpListener::bind`
 /// would request only 128.
-pub const LISTEN_BACKLOG: u32 = 4096;
+pub(crate) const LISTEN_BACKLOG: u32 = 4096;
 
 /// Bind `addr` like `TcpListener::bind` (with `SO_REUSEADDR` on non-Windows platforms),
 /// but request a listen backlog of [`LISTEN_BACKLOG`].
@@ -188,7 +188,7 @@ impl EngineHandlers {
         )
     }
 
-    /// Block HTTP/HTTPS traffic over SOCKS by installing [`WebGuard`].
+    /// Block HTTP/HTTPS traffic over SOCKS by installing the built-in web guard.
     ///
     /// Works independently of HTTPS MITM interception.
     pub fn with_socks_block_web(mut self) -> Self {

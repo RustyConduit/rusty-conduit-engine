@@ -24,10 +24,10 @@ use http::HeaderMap;
 use zeroize::Zeroizing;
 
 /// Longest accepted username or password, in bytes (the RFC 1929 limit).
-pub const MAX_CREDENTIAL_LEN: usize = 255;
+pub(crate) const MAX_CREDENTIAL_LEN: usize = 255;
 
 /// The `Proxy-Authenticate` value sent with a `407`.
-pub const PROXY_AUTHENTICATE_BASIC: &str = "Basic realm=\"RustyConduit\"";
+pub(crate) const PROXY_AUTHENTICATE_BASIC: &str = "Basic realm=\"RustyConduit\"";
 
 /// Credentials that no client could present, or that would protect nothing. The message never
 /// contains them.

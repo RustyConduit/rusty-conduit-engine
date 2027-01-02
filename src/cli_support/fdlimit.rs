@@ -7,12 +7,12 @@ use crate::logging::Logger;
 const HEADROOM: u64 = 64;
 
 /// Descriptors needed for `connections` concurrent proxied connections (client + upstream each).
-pub fn required_fds(connections: usize) -> u64 {
+pub(crate) fn required_fds(connections: usize) -> u64 {
     2 * connections as u64 + HEADROOM
 }
 
 /// Concurrent proxied connections that fit in `limit` descriptors.
-pub fn connections_for(limit: u64) -> u64 {
+pub(crate) fn connections_for(limit: u64) -> u64 {
     limit.saturating_sub(HEADROOM) / 2
 }
 
@@ -36,7 +36,7 @@ pub fn fd_limit_notice(limit: u64, connections: usize, flag: &str) -> Option<Str
 /// Raise the soft open-file limit toward the hard limit when it is below `needed`.
 /// Returns the soft limit before and after. Never lowers the limit.
 #[cfg(unix)]
-pub fn raise_nofile_limit(needed: u64) -> std::io::Result<(u64, u64)> {
+pub(crate) fn raise_nofile_limit(needed: u64) -> std::io::Result<(u64, u64)> {
     let (soft, _hard) = rlimit::getrlimit(rlimit::Resource::NOFILE)?;
     if soft >= needed {
         return Ok((soft, soft));
@@ -47,7 +47,7 @@ pub fn raise_nofile_limit(needed: u64) -> std::io::Result<(u64, u64)> {
 
 /// Windows has no per-process socket descriptor limit to raise.
 #[cfg(not(unix))]
-pub fn raise_nofile_limit(_needed: u64) -> std::io::Result<(u64, u64)> {
+pub(crate) fn raise_nofile_limit(_needed: u64) -> std::io::Result<(u64, u64)> {
     Ok((u64::MAX, u64::MAX))
 }
 

@@ -4,7 +4,7 @@
 //! or a blocklist with allowlist exceptions ([`HostFilter::BlockExcept`]).
 //!
 //! Because `rusty-conduit` dials destinations directly through the OS resolver
-//! ([`crate::net::connect_upstream_filtered`]), both domain rules and resolved-IP IP/CIDR rules
+//! (`direct` routes), both domain rules and resolved-IP IP/CIDR rules
 //! are enforced before connecting (blocking DNS-to-loopback / DNS-rebinding bypasses).
 
 use std::collections::HashSet;

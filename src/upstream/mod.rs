@@ -17,10 +17,10 @@
 //! ordered chain of dialers, advancing only on TCP connect / proxy handshake failure (never
 //! on [`RouteBlocked`]). Credentials never appear in `Debug` output, logs, or error strings.
 
-pub mod block;
-pub mod direct;
+pub(crate) mod block;
+pub(crate) mod direct;
 pub mod http;
-pub mod socks4a;
+pub(crate) mod socks4a;
 pub mod socks5;
 
 use std::collections::BTreeMap;

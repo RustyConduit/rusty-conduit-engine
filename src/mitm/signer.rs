@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 use super::ca::{CaError, CaMaterial};
 
 /// Clock-skew (`not_before`) and expiry-grace (`not_after`) buffer applied to every leaf.
-pub const VALIDITY_BUFFER: Duration = Duration::from_secs(5 * 60);
+pub(crate) const VALIDITY_BUFFER: Duration = Duration::from_secs(5 * 60);
 
 /// Leaf signing failures.
 #[derive(Debug, thiserror::Error)]
@@ -177,7 +177,7 @@ fn is_dns_name(host: &str) -> bool {
 }
 
 /// Canonical cache/SAN form of a host: lowercase, no IPv6 brackets, no trailing dot.
-pub fn normalize_host(host: &str) -> String {
+pub(crate) fn normalize_host(host: &str) -> String {
     let h = host.trim();
     let h = h
         .strip_prefix('[')

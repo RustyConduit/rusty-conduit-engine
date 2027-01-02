@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use rusty_conduit_engine::blocklist::{BlocklistPolicy, Blocklists};
 use rusty_conduit_engine::filter::HostFilter;
-use rusty_conduit_engine::http::mitm_tunnel::client_config_with_roots;
+use rusty_conduit_engine::http::client_config_with_roots;
 use rusty_conduit_engine::http::HttpProxy;
 use rusty_conduit_engine::logging::{
     AccessLogConfig, AccessLogger, AccessRecord, LogFormat, LogLevel, Logger,

@@ -189,22 +189,27 @@ fn timed_out(host: &str, port: u16, timeout: Duration) -> io::Error {
     )
 }
 
+#[cfg(test)]
 /// Open a fresh TCP connection to `host:port` with `TCP_NODELAY` enabled (no keepalive).
 ///
 /// `host` may be a DNS name or an IP literal (IPv6 literals with or without brackets). Name
 /// resolution is performed by the OS on each call (zero DNS caching); resolved addresses are
 /// dialed with RFC 8305 Happy Eyeballs (IPv6/IPv4 interleaved, attempts staggered by 250 ms). The whole resolve + connect sequence is bounded by
 /// `timeout`, after which an [`io::ErrorKind::TimedOut`] error is returned.
-pub async fn connect_upstream(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+pub(crate) async fn connect_upstream(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
     connect_upstream_filtered(host, port, timeout, None, None).await
 }
 
-/// Like [`connect_upstream`], additionally enforcing an optional destination [`HostFilter`].
+/// Connects like [`connect_upstream_compiled`], additionally enforcing an optional destination [`HostFilter`].
 ///
 /// When `filter` is `Some`, both domain rules and resolved-IP IP/CIDR rules are checked before
 /// opening a TCP connection (so DNS-to-loopback / DNS-rebinding bypasses are rejected).
 /// When `keepalive` is `Some`, TCP keepalive is enabled on the connected socket.
-pub async fn connect_upstream_filtered(
+pub(crate) async fn connect_upstream_filtered(
     host: &str,
     port: u16,
     timeout: Duration,

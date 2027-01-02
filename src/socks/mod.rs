@@ -23,11 +23,13 @@
 //! [`GuardVerdict::Block`] closes both sockets without forwarding it and records the
 //! verdict's status label. Afterwards the relay switches to plain bidirectional copying.
 //!
-//! [`web_guard::WebGuard`] is the guard used for `--socks-block-web`.
+//! [`WebGuard`] is the built-in guard used for `--socks-block-web`.
 
-pub mod v4;
-pub mod v5;
-pub mod web_guard;
+pub(crate) mod v4;
+pub(crate) mod v5;
+pub(crate) mod web_guard;
+
+pub use web_guard::WebGuard;
 
 use std::fmt;
 use std::io;
@@ -51,7 +53,7 @@ use crate::server::{Connection, RoutingState, SharedRouting};
 use crate::upstream::{dial_error, DialError, UpstreamStream};
 
 /// Default bound on the SOCKS greeting + request exchange.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum length of SOCKS4 user IDs and SOCKS4a domain names.
 pub(crate) const MAX_CSTRING_LEN: usize = 255;
@@ -252,7 +254,7 @@ impl SocksProxy {
         self.guard.is_some()
     }
 
-    /// Override the handshake timeout (default [`DEFAULT_HANDSHAKE_TIMEOUT`]).
+    /// Override the handshake timeout (default 10 seconds).
     pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
         self.handshake_timeout = timeout;
         self

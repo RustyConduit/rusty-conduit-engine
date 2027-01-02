@@ -526,6 +526,7 @@ const SMALL_SET: usize = 8;
 pub enum NameSet {
     Few(Vec<String>),
     /// Boxed so a small set stays as compact as a plain `Vec`.
+    #[allow(clippy::box_collection)]
     Many(Box<HashSet<String>>),
 }
 
@@ -825,10 +826,6 @@ impl BypassList {
             .map(Self)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Whether any entry matches.
     pub fn matches(&self, ctx: &MatchContext<'_>) -> bool {
         self.0.iter().any(|p| p.matches(ctx))
@@ -1027,7 +1024,6 @@ impl Condition {
 #[derive(Debug, Clone)]
 pub struct RuleMatcher {
     pub conditions: Vec<Condition>,
-    pub match_all: bool,
     pub disabled: bool,
 }
 
@@ -1222,7 +1218,6 @@ impl RuleMatcher {
         }
         Ok(Self {
             conditions: c,
-            match_all: rule.match_all,
             disabled: rule.disabled,
         })
     }

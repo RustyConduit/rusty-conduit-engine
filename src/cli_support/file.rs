@@ -20,7 +20,7 @@ use crate::mitm::{DEFAULT_MITM_CERT_CACHE_MAX, DEFAULT_MITM_CERT_TTL};
 use crate::routing::{read_text_file, trim_newline, MAX_SECRET_FILE_SIZE};
 
 /// Notice emitted when a file still uses the deprecated `mitm.cert_cache_max` key.
-pub const DEPRECATED_CERT_CACHE_MAX_NOTICE: &str =
+pub(crate) const DEPRECATED_CERT_CACHE_MAX_NOTICE: &str =
     "NOTICE: TOML mitm.cert_cache_max is deprecated; use mitm.cert_cache_max_entries";
 
 /// A config-file value that could not be parsed. Its message matches the CLIs' former
@@ -154,7 +154,7 @@ pub struct MitmSettings {
     pub insecure_hosts: Vec<String>,
     pub bypass_hosts: Vec<String>,
     pub insecure: bool,
-    /// For example [`DEPRECATED_CERT_CACHE_MAX_NOTICE`].
+    /// For example, that `mitm.cert_cache_max` is deprecated.
     pub notices: Vec<String>,
 }
 
@@ -183,7 +183,7 @@ impl fmt::Debug for MitmSettings {
 /// file, else the engine default. Host lists come from the command line when it gives any,
 /// else from the file. The cache size is
 /// `cert_cache_max_entries` from the command line, then the file, then the deprecated file key
-/// `cert_cache_max`; using that key adds [`DEPRECATED_CERT_CACHE_MAX_NOTICE`].
+/// `cert_cache_max`; using that key adds a notice.
 pub fn merge_mitm(
     cli: MitmCliValues,
     file: Option<FileMitmConfig>,
