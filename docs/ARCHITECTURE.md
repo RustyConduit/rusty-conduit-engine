@@ -31,7 +31,7 @@ How `rusty-conduit-engine` (`rusty_conduit_engine`) is structured, what each Car
 | `filter` | Destination allow/block rules (IP, CIDR, FQDN, `*.domain`) enforced on hostnames and resolved IPs (`CompiledFilter`), and the private-network preset (`private_network_rules`) |
 | `blocklist` | Shared deduplicated domain table (`Blocklists`) parsing domain lists, hosts files, and AdGuard DNS filters, plus per-proxy selections, exceptions, and observers (`BlocklistPolicy`) |
 | `net` | OS-resolver dialing with RFC 8305 Happy Eyeballs, TCP keepalive tuning, refusal of dials to the proxy's own listeners (`SelfLoopGuard`), `PrefixedStream`, and 32 KiB bidirectional relay |
-| `logging` | 6-level diagnostic logger, buffered `text` (logfmt) / `json` (NDJSON) access log writers, and the structured `AccessRecord` embedder sink |
+| `logging` | 7-level diagnostic logger, buffered `text` (logfmt) / `json` (NDJSON) access log writers, and the structured `AccessRecord` embedder sink |
 | `cli_support` *(feature)* | `RLIMIT_NOFILE` raising (`fdlimit`), startup preflight checks, shutdown signals, `app_version!`, shared `[auth]`/`[mitm]`/`[logging]` merge, `shared_cli_flags!`, and `--block-list` file watcher |
 | `import` *(feature)* | AirSwitch / ZeroOmega / SwitchyOmega `.bak` converter and commented TOML renderer |
 | `test_support` *(feature)* | Hermetic test CA (`TestCa`), echo/HTTP/TLS test origins, TLS client, and log capture fixtures for consumer test suites |

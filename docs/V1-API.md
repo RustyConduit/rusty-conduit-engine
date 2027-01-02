@@ -1,6 +1,7 @@
 # v1.0.0 API cleanup (design)
 
-Status: **approved 2027-01-02, not implemented yet.**
+Status: **implemented in `v1.0.0-rc.1`** (approved 2027-01-02). `v1.0.0` follows once the apps have
+run on it for a while. Ledger entries: M-53 to M-56 in `DIVERGENCE-LEDGER.md`.
 
 Version 1.0 promises that code built against the engine keeps compiling until v2.0. Today the
 public API cannot keep that promise: almost any addition breaks it. v0.11.0 was a breaking
@@ -119,7 +120,8 @@ What each kind of change needs:
 | An insecure API that cannot be fixed compatibly | Major, released promptly |
 | Raise the minimum Rust version | Minor |
 
-Add `cargo semver-checks` to CI, so that an accidental break fails the pull request.
+`scripts/check-semver.sh` runs `cargo semver-checks` in CI against the latest release with the same
+major version, so that an accidental break fails the pull request.
 
 ## Decisions
 

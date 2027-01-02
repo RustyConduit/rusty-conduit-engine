@@ -19,9 +19,12 @@ cargo test --no-default-features
 cargo test --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 python3 scripts/check-pure-rust-crypto.py
+scripts/check-semver.sh
 ```
 
 `scripts/check-pure-rust-crypto.py` inspects the Cargo dependency graph and prints `PURE_RUST_CRYPTO_OK` only if neither `openssl-sys` nor `aws-lc-sys` is present.
+
+`scripts/check-semver.sh` fails when the public API breaks code built against the latest release with the same major version. It needs [`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks) and the release tags (`git fetch --tags`), and passes when there is no such release yet.
 
 ---
 
@@ -47,6 +50,6 @@ cargo run --release --example blocklist_bench
 
 ## Releases & consumer updates
 
-1. Record every behavior change in [docs/DIVERGENCE-LEDGER.md](DIVERGENCE-LEDGER.md).
+1. Pick the version number from the [Versioning](../README.md#versioning) table, and record every behavior change in [docs/DIVERGENCE-LEDGER.md](DIVERGENCE-LEDGER.md).
 2. Bump the version in `Cargo.toml` and create an annotated tag (`git tag -a vX.Y.Z -F notes.md`). Pushing the tag triggers `.github/workflows/release.yml`, which re-verifies the crate and publishes the GitHub Release from the tag message.
 3. Update the pinned `tag` in all four consumers (`rusty-conduit`, `rusty-conduit-ssh`, `rusty-conduit-switch`, `rusty-conduit-gui`) together. See [WORKSPACE.md](https://github.com/RustyConduit/rusty-conduit-series/blob/main/docs/WORKSPACE.md) for local `[patch]` testing workflows.

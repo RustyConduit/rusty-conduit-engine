@@ -52,15 +52,18 @@ jobs:
             echo "Release ${TAG} already exists; nothing to do."
             exit 0
           fi
+          # v1.0.0-rc.1 is a prerelease and must not become "Latest".
+          flags=()
+          case "${TAG}" in *-*) flags+=(--prerelease) ;; esac
           # actions/checkout stores the tag without its annotation; fetch the tag object.
           git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           git tag -l --format='%(contents:body)' "${TAG}" > notes.md
           if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
-            gh release create "${TAG}" --verify-tag \
+            gh release create "${TAG}" --verify-tag "${flags[@]}" \
               --title "rusty-conduit-engine ${TAG}" \
               --notes-file notes.md
           else
-            gh release create "${TAG}" --verify-tag \
+            gh release create "${TAG}" --verify-tag "${flags[@]}" \
               --title "rusty-conduit-engine ${TAG}" \
               --generate-notes
           fi

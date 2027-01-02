@@ -1,7 +1,7 @@
 # TODO
 
-- **v1.0.0 API cleanup.** Make the public API safe to keep stable, then release 1.0. Design,
-  decisions, and order of work: `docs/V1-API.md`.
+- **Release v1.0.0.** The API cleanup is in `v1.0.0-rc.1` (design: `docs/V1-API.md`). Use the
+  apps on it for a while, then release `v1.0.0` from the same API.
 
 - **Host overrides (dev/test DNS override plus port forward).** Map a requested name to
   another dial target, optionally with an `http://` or `https://` scheme for the upstream
