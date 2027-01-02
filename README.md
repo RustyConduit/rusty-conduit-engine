@@ -45,13 +45,13 @@ Pin to a release tag in `Cargo.toml` (all RustyConduit products pin to the same 
 
 ```toml
 [dependencies]
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.10.0" }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.11.0" }
 ```
 
 Disable regex rule matching if you want a smaller footprint (`exact`, `cidr`, `port`, `weekday`, `time`, and `bypass` rules keep working):
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.10.0", default-features = false }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.11.0", default-features = false }
 ```
 
 ## Documentation

@@ -17,7 +17,7 @@
 //!   passphrase (empty when none is configured).
 //!
 //! [`CaMaterial::validate_at`] checks that the certificate parses, is currently within its
-//! validity window, and matches the private key. Any failure is a startup `FATAL`.
+//! validity window, may sign other certificates, and matches the private key. Any failure is a startup `FATAL`.
 
 use std::fmt;
 use std::io;
@@ -28,6 +28,7 @@ use rcgen::KeyPair;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use time::OffsetDateTime;
 use x509_parser::pem::Pem;
+use x509_parser::x509::X509Version;
 use zeroize::Zeroizing;
 
 use super::CaSource;
@@ -95,6 +96,12 @@ pub enum CaError {
     Expired(String),
     #[error("the MITM CA private key does not match the CA certificate")]
     KeyMismatch,
+    #[error(
+        "the MITM CA certificate cannot sign other certificates: {0}; clients would reject every \
+         certificate it issues. Use a CA certificate (`basicConstraints=critical,CA:TRUE` and, if \
+         it sets a key usage, `keyCertSign`)"
+    )]
+    NotACa(&'static str),
 }
 
 /// A loaded, validated CA: certificate chain (`chain[0]` is the signing CA) and its
@@ -231,7 +238,8 @@ impl CaMaterial {
         self.validate_at(OffsetDateTime::now_utc())
     }
 
-    /// Check the validity window at `now` and that the private key matches the certificate.
+    /// Check the validity window at `now`, that the certificate may sign others, and that the
+    /// private key matches it.
     pub fn validate_at(self, now: OffsetDateTime) -> Result<Self, CaError> {
         if now < self.not_before {
             return Err(CaError::NotYetValid(fmt_time(self.not_before)));
@@ -239,6 +247,7 @@ impl CaMaterial {
         if now > self.not_after {
             return Err(CaError::Expired(fmt_time(self.not_after)));
         }
+        check_may_sign(&self.chain[0])?;
         let pair = self.key_pair()?;
         if !cert_matches_key(&self.chain[0], &pair) {
             return Err(CaError::KeyMismatch);
@@ -288,6 +297,28 @@ fn read(path: &Path) -> Result<SecretBytes, CaError> {
 fn fmt_time(t: OffsetDateTime) -> String {
     t.format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| t.to_string())
+}
+
+/// Is `cert` a CA certificate whose key usage, if it has one, allows signing certificates?
+///
+/// Version 1 certificates pass: they cannot carry either marking, clients accept them as
+/// roots, and LibreSSL's `openssl req -x509` (the one macOS ships) makes them by default.
+fn check_may_sign(cert: &CertificateDer<'_>) -> Result<(), CaError> {
+    let (_, x509) = x509_parser::parse_x509_certificate(cert)
+        .map_err(|e| CaError::Certificate(e.to_string()))?;
+    if x509.version() != X509Version::V3 {
+        return Ok(());
+    }
+    if !x509.is_ca() {
+        return Err(CaError::NotACa("it is not marked as a CA"));
+    }
+    let usage = x509
+        .key_usage()
+        .map_err(|e| CaError::Certificate(e.to_string()))?;
+    if usage.is_some_and(|u| !u.value.key_cert_sign()) {
+        return Err(CaError::NotACa("its key usage does not allow keyCertSign"));
+    }
+    Ok(())
 }
 
 /// Does `cert`'s subject public key equal the public key of `pair`?
@@ -757,6 +788,8 @@ mod tests {
     use super::test_support::*;
     use super::*;
 
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyUsagePurpose};
+
     use p12_keystore::{
         Certificate, EncryptionAlgorithm, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain,
     };
@@ -939,6 +972,30 @@ mod tests {
     }
 
     #[test]
+    fn rejects_certificates_that_cannot_sign() {
+        let now = OffsetDateTime::now_utc();
+        let load = |is_ca: IsCa, usages: Vec<KeyUsagePurpose>| {
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::default();
+            params.is_ca = is_ca;
+            params.key_usages = usages;
+            params.not_before = now - Duration::days(1);
+            params.not_after = now + Duration::days(1);
+            let cert = params.self_signed(&key).unwrap();
+            CaMaterial::from_pem_bytes(cert.pem().as_bytes(), key.serialize_pem().as_bytes(), None)
+        };
+        let ca = || IsCa::Ca(BasicConstraints::Unconstrained);
+        assert!(load(ca(), vec![]).is_ok());
+        assert!(load(ca(), vec![KeyUsagePurpose::KeyCertSign]).is_ok());
+        for leaf in [IsCa::NoCa, IsCa::ExplicitNoCa] {
+            let err = load(leaf, vec![KeyUsagePurpose::KeyCertSign]).unwrap_err();
+            assert!(err.to_string().contains("not marked as a CA"), "{err}");
+        }
+        let err = load(ca(), vec![KeyUsagePurpose::DigitalSignature]).unwrap_err();
+        assert!(err.to_string().contains("keyCertSign"), "{err}");
+    }
+
+    #[test]
     fn rejects_invalid_and_expired_inputs() {
         let ca = test_ca();
         let other = test_ca();
@@ -1085,7 +1142,7 @@ mod tests {
 
     /// A P-384 CA as (cert PEM, cert DER, named-curve PKCS#8 DER).
     fn p384_ca() -> (String, Vec<u8>, Vec<u8>) {
-        use rcgen::{BasicConstraints, CertificateParams, IsCa, PKCS_ECDSA_P384_SHA384};
+        use rcgen::PKCS_ECDSA_P384_SHA384;
         let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -1093,6 +1150,7 @@ mod tests {
         (cert.pem(), cert.der().to_vec(), key.serialize_der())
     }
 
+    /// This fixture is also an X.509 v1 root, which has no CA marking and must still load.
     #[test]
     fn accepts_libressl_explicit_p256_parameters_in_pem_and_pkcs12() {
         for key in [FX_LIBRE_EXPLICIT_PKCS8, FX_LIBRE_EXPLICIT_SEC1] {

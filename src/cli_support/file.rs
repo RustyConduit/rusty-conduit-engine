@@ -117,7 +117,8 @@ pub struct MitmCliValues {
     pub cert_cache_max_entries: Option<usize>,
     pub insecure_hosts: Vec<String>,
     pub bypass_hosts: Vec<String>,
-    pub insecure: bool,
+    /// `Some(false)` turns verification back on over `insecure = true` in the file.
+    pub insecure: Option<bool>,
 }
 
 impl fmt::Debug for MitmCliValues {
@@ -180,7 +181,7 @@ impl fmt::Debug for MitmSettings {
 
 /// Merge `[mitm]` with the command line: each value comes from the command line, else the
 /// file, else the engine default. Host lists come from the command line when it gives any,
-/// else from the file. `insecure` is on when either side turns it on. The cache size is
+/// else from the file. The cache size is
 /// `cert_cache_max_entries` from the command line, then the file, then the deprecated file key
 /// `cert_cache_max`; using that key adds [`DEPRECATED_CERT_CACHE_MAX_NOTICE`].
 pub fn merge_mitm(
@@ -208,7 +209,7 @@ pub fn merge_mitm(
             .unwrap_or(DEFAULT_MITM_CERT_CACHE_MAX),
         insecure_hosts: pick(cli.insecure_hosts, file.insecure_hosts),
         bypass_hosts: pick(cli.bypass_hosts, file.bypass_hosts),
-        insecure: cli.insecure || file.insecure.unwrap_or(false),
+        insecure: cli.insecure.or(file.insecure).unwrap_or(false),
         notices,
     })
 }
@@ -640,7 +641,7 @@ socks_log = "/var/log/rc/socks.log"
             cert_cache_max_entries: Some(7),
             insecure_hosts: vec!["cli.lan".into()],
             bypass_hosts: vec!["cli.bank".into()],
-            insecure: false,
+            insecure: Some(false),
         };
         let s = merge_mitm(cli, full().mitm).unwrap();
         assert_eq!(s.ca_cert, Some(PathBuf::from("/cli/ca.pem")));
@@ -652,11 +653,11 @@ socks_log = "/var/log/rc/socks.log"
         assert_eq!(s.cert_cache_max_entries, 7);
         assert_eq!(s.insecure_hosts, ["cli.lan"]);
         assert_eq!(s.bypass_hosts, ["cli.bank"]);
-        // `insecure` is an OR: the file's `true` still applies when the flag is off.
-        assert!(s.insecure);
+        // The command line wins both ways: an explicit `false` overrides the file's `true`.
+        assert!(!s.insecure);
         let only_cli = merge_mitm(
             MitmCliValues {
-                insecure: true,
+                insecure: Some(true),
                 ..MitmCliValues::default()
             },
             None,

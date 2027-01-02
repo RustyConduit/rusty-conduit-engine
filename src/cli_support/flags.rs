@@ -312,11 +312,14 @@ macro_rules! shared_cli_flags {
             #[arg(
                 long = "mitm-insecure",
                 env = concat!($prefix, "MITM_INSECURE"),
-                action = ::clap::ArgAction::SetTrue,
+                value_name = "BOOL",
+                num_args = 0..=1,
+                require_equals = true,
+                default_missing_value = "true",
                 value_parser = ::clap::builder::BoolishValueParser::new(),
-                help = "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets"
+                help = "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets (`=false` overrides a config file that turns it on)"
             )]
-            pub mitm_insecure: bool,
+            pub mitm_insecure: Option<bool>,
 
             #[arg(
                 long,

@@ -2,9 +2,10 @@ name: CLI Release
 
 # Reusable release pipeline for rusty-conduit, rusty-conduit-ssh, and rusty-conduit-switch.
 # Each CLI's release.yml calls it by full commit SHA on a `v*` tag and must grant
-# `contents: write` and `packages: write`. It runs in the calling repository: the checkout,
-# the tag, the GHCR image name, and the Dockerfile's `prebuilt` target all come from the
-# caller.
+# `contents: write`, `packages: write`, `id-token: write`, and `attestations: write` (the last
+# two sign build provenance, which `gh attestation verify` checks). It runs in the calling
+# repository: the checkout, the tag, the GHCR image name, and the Dockerfile's `prebuilt`
+# target all come from the caller.
 on:
   workflow_call:
     inputs:
@@ -52,12 +53,12 @@ jobs:
         include:
           - pkg: linux-amd64
             os: ubuntu-26.04
-            container: ubuntu:22.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
           - pkg: linux-arm64
             os: ubuntu-26.04-arm
-            container: ubuntu:22.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
           - pkg: macos-amd64
@@ -83,6 +84,26 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev zstd
+
+      # The container has no Rust. Install rustup from a checked file, so that the toolchain
+      # action finds it and does not pipe a downloaded script into a shell.
+      - name: Install rustup in the container
+        if: matrix.container
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          case "${ARCH}" in
+            x86_64) SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+            aarch64) SHA256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+            *) echo "::error::No rustup checksum for ${ARCH}"; exit 1 ;;
+          esac
+          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/rustup-init \
+            "https://static.rust-lang.org/rustup/archive/1.29.4/${ARCH}-unknown-linux-gnu/rustup-init"
+          echo "${SHA256}  /tmp/rustup-init" | sha256sum --check --strict
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "${GITHUB_PATH}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -171,6 +192,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -187,6 +210,11 @@ jobs:
           cd dist
           sha256sum "${BINARY}"-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # Covers every archive and SHA256SUMS.txt.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/*
 
       - name: Create GitHub Release
         env:
@@ -210,6 +238,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -255,6 +285,7 @@ jobs:
             type=semver,pattern={{major}}
 
       - name: Build and push multi-arch image
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -263,3 +294,16 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      # Registries want lowercase names; github.repository keeps the organization's capitals.
+      - name: Derive the image name
+        id: image
+        shell: bash
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
